@@ -110,7 +110,7 @@ npm run build
 - `v*` タグの push：ビルドして **Draft Release** に添付。公開は手動です。
 - macOS ARM64 / x86_64：DMG。
 - Windows x86_64：NSIS インストーラー。
-- Linux x86_64 / ARM64：DEB と AppImage。
+- Linux x86_64 / ARM64 は Debian パッケージ（.deb）で配布します。画像処理ライブラリは OS のパッケージを利用します。0.100.8 の AppImage は TIFF の依存として JBIG-KIT（libjbig、GPL-2.0-or-later）を同梱しています。
 
 Node 22、Python 3.12、Rust 1.91.1 を使用し、npm / Cargo の lockfile を維持します。Actions はチェックアウト済みの `dist/` を `release.lock.json` の各ファイルのハッシュと照合します。Analyzer 本体を外部から取得しません。上流を更新する際は、`npm run import:release -- ./xxx.zip` で新 ZIP を取り込み、動作確認後に `dist/` と `release.lock.json` を一緒にコミットしてください。タグもそのコミットに付けます。`release.source.json` と `fetch_release.py` は廃止しました。
 

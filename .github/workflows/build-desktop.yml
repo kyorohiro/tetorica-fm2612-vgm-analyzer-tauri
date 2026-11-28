@@ -30,10 +30,10 @@ jobs:
             bundles: nsis
           - platform: linux-x86_64
             runner: ubuntu-24.04
-            bundles: deb,appimage
+            bundles: deb
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
-            bundles: deb,appimage
+            bundles: deb
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +63,18 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         with:
           args: --bundles ${{ matrix.bundles }} -- --locked
+      - name: Check Linux package contents
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(src-tauri/target/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          dpkg-deb --fsys-tarfile "${packages[0]}" | tar -tf - > "$RUNNER_TEMP/analyzer-deb-files"
+          if grep -E '(^|/)libjbig\.so(\.|$)' "$RUNNER_TEMP/analyzer-deb-files"; then
+            echo 'Analyzer DEBs must use the system image libraries.' >&2
+            exit 1
+          fi
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
@@ -72,4 +84,3 @@ jobs:
             src-tauri/target/release/bundle/dmg/*.dmg
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/appimage/*.AppImage
