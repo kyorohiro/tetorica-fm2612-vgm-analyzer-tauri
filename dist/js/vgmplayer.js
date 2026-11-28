@@ -631,6 +631,7 @@ export function createVgmTargets(engine) {
     } : undefined,
     msm5205,
     pwm: { writeRegister: (register, value) => engine.writePwm?.(register, value) },
+    rf5c68: engine.rf5c68Target,
     rf5c164: rf5c164Target,
     ym2612: ym2612Target,
     ym2203: ym2203Target,
@@ -640,6 +641,8 @@ export function createVgmTargets(engine) {
       writeRegister:(r,v)=>engine.writeHuc6280(r,v),
       writeStream:(p,r,v)=>engine.writeHuc6280Stream(p,r,v),
     } : undefined,
+    k054539: engine.k054539Target,
+    k053260: engine.k053260Target,
     qsound: engine.qsoundTarget,
     okim6295: typeof engine.writeOki6295 === 'function' ? {
       writeRegister:(r,v)=>engine.writeOki6295(r,v),

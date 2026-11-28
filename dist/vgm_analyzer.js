@@ -1,3 +1,5 @@
+import {mountOkiInstruments} from './oki6295_instruments.js';
+import {mountQSoundInstruments} from './qsound_instruments.js';
 import {mountQSoundMonitor} from './qsound_monitor.js';
 import {mountOki6295Monitor} from './oki6295_monitor.js';
 import {mountFm2612VoiceView,mountOpmEnvelope} from './fm2612_voice_view.js?v=opn-channels-1';
@@ -23,7 +25,7 @@ import {createOpl3Monitor,applyOpl3Write,describeOpl3Notes} from './ymf262_notes
 import {createNesMonitor,applyNesWrite,describeNesNotes} from './nes_notes.js?v=pokey-vgm-1';
 import {createDefaultTfiPreset, findOperatorFromSlotOffset, cloneTfiPreset, presetSignature, decodeKeyOnChannel, extractTfiPatchesFromVgm} from './tfi_extract.js?v=pokey-vgm-1';
 import {createStoredZipBytes} from './stored_zip.js';
-import { dualOpnParts, createPlaybackEngine, selectPlaybackConfiguration, detectPlaybackChipKindFromVgm, detectPlaybackChipKind } from './playback_core.js?v=pokey-vgm-1&mix=console-songs-1';
+import { konamiPartChannels, dualOpnParts, createPlaybackEngine, selectPlaybackConfiguration, detectPlaybackChipKindFromVgm, detectPlaybackChipKind } from './playback_core.js?v=pokey-vgm-1&mix=console-songs-1';
 import { mountMusicSheet } from "./music_sheet.js?v=snes-score-1";
 import { renderVgmToWav } from "./vgm_wav.js";
 import { createExportTempoSettings } from "./export_tempo.js?v=snes-score-1";
@@ -672,6 +674,9 @@ function resetDualFmRegisters() {
 }
 const sourceMutes = { psg: false, ssg: false, rhythm: false, adpcmB: false, pcm: false, pwm: false, oki: false, oki6295: false, segapcm: false, msm5205:false };
 const adpcmAChannelMutes = {ym2608:Array(6).fill(false), ym2610:Array(6).fill(false)};
+const ym3438ChannelMutes = Array(6).fill(false);
+const konamiChannelMutes = new Map();
+const rf5c68ChannelMutes=Array(8).fill(false);
 const rf5c164ChannelMutes = Array(8).fill(false);
 const ssgChannelMutes = [false, false, false];
 const psgChannelMutes = [false, false, false, false];
@@ -874,7 +879,7 @@ function renderMonitorToggles() {
       const psg = part.chips.includes('psg') && dualPsg[index];
       const label = dualFm[fmIndex]?.label && part.chips.length === 1 ? dualFm[fmIndex].label : part.chips.map(chip => {
         const paired = noteishHeader[chip+'Clock'] & 0x40000000;
-        const name = chip === 'gameBoyDmg' ? 'Game Boy DMG' : chip === 'psg' ? 'Sega PSG' : chip.toUpperCase();
+        const name = part.kind==='ym3438'?'YM3438':chip === 'gameBoyDmg' ? 'Game Boy DMG' : chip === 'psg' ? 'Sega PSG' : chip.toUpperCase();
         return name + (paired ? ' ' + (index+1) : '');
       }).join(' + ');
       button.textContent = 'All';
@@ -891,12 +896,16 @@ function renderMonitorToggles() {
           toggle.textContent = labels ? labels[ch] : 'CH' + (ch+1);
           toggle.dataset.monitorToggleKind = kind;
           toggle.dataset.chipIndex = (dmg || psg) ? index : fmIndex;
+          if (kind === 'konami-channel') toggle.dataset.partId = part.id;
           toggle.dataset.channelIndex = ch;
           toggle.setAttribute('aria-pressed',String(!muted));
           append(toggle,label);
         });
       }
       if (psg) addChannels(psg.mutes,'dual-psg-channel',['CH1','CH2','CH3','CH4 Noise']);
+      if (part.kind === 'ym3438') addChannels(ym3438ChannelMutes,'ym3438-channel');
+      if (konamiChannelMutes.has(part.id)) addChannels(konamiChannelMutes.get(part.id),'konami-channel');
+      if(part.kind==='rf5c68')addChannels(rf5c68ChannelMutes,'rf5c68-channel');
       if (dmg) addChannels(dmg.mutes,'dual-dmg-channel');
       if (!fm) continue;
       addChannels(fm.muted,'dual-fm-channel');
@@ -1062,8 +1071,19 @@ function ensureMonitorToggleHandler() {
       toggleDualFmChannel(inspectedFm,Number(target.dataset.channelIndex),true);
       return;
     }
-    if (['rf5c164-channel','ssg-channel','psg-channel','adpcm-a-channel'].includes(kind)) {
+    if (kind === 'konami-channel') {
+      const id = target.dataset.partId, ch = Number(target.dataset.channelIndex);
+      const mutes = konamiChannelMutes.get(id);
+      mutes[ch] = !mutes[ch];
+      engine?.setPartChannelMuted(id,ch,mutes[ch]);
+      renderMonitorToggles();
+      flushPendingAudio();
+      return;
+    }
+    if (['ym3438-channel','rf5c68-channel','rf5c164-channel','ssg-channel','psg-channel','adpcm-a-channel'].includes(kind)) {
       const channelControls = {
+        'ym3438-channel':[ym3438ChannelMutes,'setYm3438ChannelMuted'],
+        'rf5c68-channel':[rf5c68ChannelMutes,'setRf5c68ChannelMuted'],
         'rf5c164-channel':[rf5c164ChannelMutes, 'setRf5c164ChannelMuted'],
         'ssg-channel':[ssgChannelMutes, 'setSsgChannelMuted'],
         'psg-channel':[psgChannelMutes, 'setPsgChannelMuted'],
@@ -1260,10 +1280,10 @@ function ensureChannelMonitorRenderTimer() {
       const position = timelineSelectionPending && seekSelection !== null ? seekSelection : playbackHeadSample();
       okiMonitor.render(position, !!player?.isPlaying(), loopCheckbox.checked);
     }
+    if(!document.hidden && !operatorInfoPanel.hidden && currentChipKind==='qsound' && qsoundMonitorRoot.isConnected && !qsoundMonitorRoot.closest('[hidden]')){
+      qsoundMonitor.render(timelineSelectionPending && seekSelection!==null?seekSelection:playbackHeadSample(),loopCheckbox.checked,!!player?.isPlaying());
+    } else qsoundMonitor.hide();
     if (document.hidden || operatorInfoPanel.hidden) return;
-    if(currentChipKind==='qsound' && qsoundMonitorRoot.isConnected && !qsoundMonitorRoot.closest('[hidden]')){
-      qsoundMonitor.render(timelineSelectionPending && seekSelection!==null?seekSelection:playbackHeadSample(),loopCheckbox.checked);
-    }
     const recentAdpcm = currentChipKind === 'mixed' ? dualFm[inspectedFm]?.adpcm : opnAdpcm;
     const activePsg = dualPsg[inspectedPsg]?.monitor ?? psgMonitor;
     const psgRecent = recentAdpcm?.starts.some(recentAdpcmStart) || (currentChipKind === 'ym2151' && opmMonitor.hasRecentChanges()) || activePsg.changedAt.some((time) => changeAgeOpacity(time) > 0) ||
@@ -2400,6 +2420,9 @@ const HEADER_CHIP_FIELDS = [
   ['ym2610Clock', 'YM2610 / YM2610B'],
   ['ym2151Clock', 'YM2151'],
   ['psgClock', 'Sega PSG'],
+  ['k054539Clock','K054539'],
+  ['k053260Clock','K053260'],
+  ['rf5c68Clock','RF5C68'],
   ['rf5c164Clock', 'RF5C164'],
   ['pwmClock', '32X PWM'],
   ['ym2413Clock', 'YM2413'],
@@ -2906,7 +2929,7 @@ function downloadSnapshotVgiZip() {
 
 async function ensurePlaybackReady(vgm) {
   const nextChipKind = selectPlaybackConfiguration(vgm).kind;
-  const nextClockKey = JSON.stringify([nextChipKind, vgm.header.qsoundClock, vgm.header.pokeyClock, vgm.header.okim6295Clock, vgm.header.wonderswanClock, vgm.header.huc6280Clock, vgm.header.msm5205Clock, vgm.header.msm5205Flags, vgm.header.okim6258Clock, vgm.header.okim6258Flags, vgm.header.ym2612Clock, vgm.header.psgClock,
+  const nextClockKey = JSON.stringify([nextChipKind, vgm.header.k054539Clock, vgm.header.k054539Flags, vgm.header.k053260Clock, vgm.header.rf5c68Clock, vgm.header.qsoundClock, vgm.header.pokeyClock, vgm.header.okim6295Clock, vgm.header.wonderswanClock, vgm.header.huc6280Clock, vgm.header.msm5205Clock, vgm.header.msm5205Flags, vgm.header.okim6258Clock, vgm.header.okim6258Flags, vgm.header.ym2612Clock, vgm.header.psgClock,
     vgm.header.ymf278bClock, vgm.header.ym3526Clock, vgm.header.ym3812Clock, vgm.header.ymf262Clock, vgm.header.segaPcmClock, vgm.header.segaPcmBankShift, vgm.header.segaPcmBankMask, vgm.header.nesApuClock, vgm.header.gameBoyDmgClock, vgm.header.ym2151Clock, vgm.header.ay8910Clock, vgm.header.ay8910Type, vgm.header.ay8910Flags, vgm.header.y8950Clock, vgm.header.k051649Clock, vgm.header.ym2413Clock, vgm.header.rf5c164Clock, vgm.header.ym2203Clock, vgm.header.ym2608Clock, vgm.header.ym2610Clock]);
 
   if (engine && (currentChipKind !== nextChipKind || engineClockKey !== nextClockKey)) {
@@ -3057,6 +3080,11 @@ async function ensurePlaybackReady(vgm) {
     }
   }
   mixerUi.attach(engine.playbackMixer);
+  if (mixedPlaybackParts.some(part => part.kind === 'ym3438')) {
+    ym3438ChannelMutes.forEach((muted,ch) => engine.setYm3438ChannelMuted(ch,muted));
+  }
+  for (const [id,mutes] of konamiChannelMutes) mutes.forEach((muted,ch) => engine.setPartChannelMuted(id,ch,muted));
+  if (noteishHeader?.rf5c68Clock)rf5c68ChannelMutes.forEach((muted,ch)=>engine.setRf5c68ChannelMuted(ch,muted));
   if (currentChipKind === 'ym2612' && currentHasPcm) rf5c164ChannelMutes.forEach((muted,index) => engine.setRf5c164ChannelMuted(index,muted));
   if (engine.setAdpcmAChannelMuted) adpcmAChannelMutes[currentChipKind].forEach((muted,index) => engine.setAdpcmAChannelMuted(index,muted));
   if (engine.setSsgChannelMuted) ssgChannelMutes.forEach((muted,index) => engine.setSsgChannelMuted(index,muted));
@@ -4015,7 +4043,14 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
   try { playbackConfiguration=selectPlaybackConfiguration(vgm); } catch { /* Playback reports unsupported chips; parsing remains available. */ }
   const nextChipKind = playbackConfiguration?.kind ?? detectPlaybackChipKindFromVgm(vgm);
   mixerUi.load(playbackConfiguration);
+  ym3438ChannelMutes.fill(false);
+  rf5c68ChannelMutes.fill(false);
   mixedPlaybackParts = playbackConfiguration?.parts ?? [];
+  konamiChannelMutes.clear();
+  for (const part of mixedPlaybackParts) {
+    const count = konamiPartChannels(part, playbackConfiguration.header);
+    if (count) konamiChannelMutes.set(part.id,Array(count).fill(false));
+  }
   if (engine && currentChipKind !== nextChipKind) {
     stopActiveStream();
     if (typeof engine.dispose === "function") {
@@ -4889,8 +4924,16 @@ function configureChipMonitorTabs() {
 
 const instrumentTabs = document.getElementById('instrumentChipTabs');
 instrumentTabs.addEventListener('keydown', navigateTabList);
+function jumpToSampleUse(sample){
+  if(player?.isPlaying())pauseButton.click();
+  seekSelection=sample;timelineSelectionPending=true;
+  songTimeline.cursor(sample,false);updateSeekPosition();requestChannelMonitorRender();
+}
+const qsoundInstruments=mountQSoundInstruments(document.getElementById('qsoundInstrumentPanel'),jumpToSampleUse);
+const okiInstruments=mountOkiInstruments(document.getElementById('okiInstrumentPanel'),jumpToSampleUse);
 const gbInstrumentViews = [];
 function resetInstrumentTabs() {
+  qsoundInstruments.reset();okiInstruments.reset();
   for (const view of gbInstrumentViews) view.reset();
   gbInstrumentViews.length = 0;
   instrumentTabs.replaceChildren();
@@ -4915,6 +4958,10 @@ function configureInstrumentTabs(vgm, buffer, filename) {
       kind === 'ym2610' && (header.ym2610Clock & 0x80000000) ? 'YM2610B' : kind.toUpperCase(),
     panel:kind === 'ym2151' ? 'opmInfoPanel' : oplKinds.includes(kind) ? 'sbiInfoPanel' : 'tfiInfoPanel'
   }));
+  if((header.okim6295Clock & 0x3fffffff) && !(header.okim6295Clock & 0x40000000))
+    entries.push({kind:'okim6295',label:'MSM6295',panel:'okiInstrumentPanel'});
+  if(currentChipKind==='qsound' && header.qsoundClock)
+    entries.push({kind:'qsound',label:'QSound',panel:'qsoundInstrumentPanel'});
   for (const entry of [...entries]) {
     if (opns.includes(entry.kind) && (header[entry.kind+'Clock'] & 0x40000000)) {
       entries.splice(entries.indexOf(entry)+1,0,{...entry,label:entry.label+' 2',instance:entry.kind+'-2'});
@@ -5020,7 +5067,10 @@ function setOutputTab(tabName) {
   const kind = tfiInfoTab.dataset?.instrumentKind ?? currentChipKind;
   const gb = kind === 'gameboy';
   const oplInstrument = ['ym3526','ym3812','y8950','ymf262','ymf278b'].includes(kind);
-  tfiInfo.setVisible(instrument && !gb && kind !== 'ym2151' && !oplInstrument);
+  if(currentChipKind==='qsound')qsoundInstruments.show(instrument && kind==='qsound',currentBuffer);
+  if(noteishHeader.okim6295Clock && tfiInfoTab.dataset?.instrumentKind)
+    okiInstruments.show(instrument && kind==='okim6295',currentBuffer);
+  tfiInfo.setVisible(instrument && kind!=='okim6295' && kind!=='qsound' && !gb && kind !== 'ym2151' && !oplInstrument);
   opmInfo.setVisible(instrument && kind === 'ym2151');
   sbiInfo.setVisible(instrument && oplInstrument);
   document.getElementById('instrumentPanel').hidden = !instrument;
@@ -5457,6 +5507,7 @@ async function getBrowserPlaybackFactory(name) {
     },
     ym2151: async () => (await import('./generated/ym2151_wasm.js')).default,
     ym2610b: async () => (await import('./generated/ym2610b_wasm.js')).default,
+    ym3438: async () => (await import('./generated/ym3438_wasm.js')).default,
     rf5c164: async () => (await import('./generated/rf5c164_wasm.js')).default,
     ym2612: async () => activeYm2612ModuleFactory,
     segapsg: async () => createAnalyzerSegaPsgModule,
