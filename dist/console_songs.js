@@ -12,13 +12,17 @@ import {parseVsuVgm} from './synth-vsu/vgm.js';
 
 function vsuSong(plan, update, getMuteMask, setOutput) {
   let state = 'stopped', position = 0, message = '', revision = 0, seeking = false;
-  const engine = createVsuAudio({volume:1,onVgmState(event) {
+  let observer;
+  const engine = createVsuAudio({volume:1,onLiveState(event) {
+    observer?.(event.source === 'vgm' ? event.voice : null);
+  },onVgmState(event) {
     state = event.state;
     position = event.positionTicks / 44100;
     update();
   }, onError(error) {state = 'stopped'; message = error.message; update();}});
   return {
     usesOwnAudio:true,
+    watchVoice(channel, callback) {observer = callback; engine.setLiveChannel(channel);},
     setMuteMask(mask) {if (engine.output) engine.setVgmMask(63 & ~mask);},
     read:() => ({state,seeking,canSeek:!seeking && state !== 'starting',durationSeconds:plan.durationTicks / 44100,canPlay:['stopped','ended'].includes(state),canPause:state === 'playing',
       canResume:state === 'paused',paused:state === 'paused',canStop:['starting','playing','paused'].includes(state),
@@ -118,24 +122,24 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
     if (chip === 'VSU') {
       engine = vsuSong(parseVsuVgm(song.bytes),changed,() => muteMask,attach);
     } else if (psf) {
-      engine = createPsfSongPreview({getAudio:audio,onUpdate:changed,async createCore({set,entry,signal}) {
+      engine = createPsfSongPreview({captureRam:false,getAudio:audio,onUpdate:changed,async createCore({set,entry,signal}) {
         const image = await preparePsfSongSource(set,entry,{signal});
         const core = await createPsfPlaybackCore({image,signal});
         psfCores.add(core);
         core.setMuteMask(muteMask);
-        return {...core, get position() {return core.position;},
+        return {...core, observe:core.observeVoiceRegisters, get position() {return core.position;},
           dispose() {psfCores.delete(core); core.dispose();}};
 
       }});
-      engine.setLiveEnabled(false);
       engine.setSource(song.set,song.path);
     } else {
-      engine = createScspSongPlayer({observeKeys:true,allowSsfSeek:true,getAudio:audio,getMuteMask:() => muteMask,onState:changed,
+      engine = createScspSongPlayer({observeKeys:true,observeSlots:true,allowSsfSeek:true,getAudio:audio,getMuteMask:() => muteMask,onState:changed,
         onStatus(value) {message = value; changed();}});
       if (song.bytes) await engine.load(new Uint8Array(song.bytes),song.path);
       else await engine.loadSsf(song.set,song.path);
     }
     return {
+      watchVoice:engine.watchVoice,
       channelCount:chip === 'VSU' ? 6 : psf ? 24 : 32, chip,
       get loadedFiles() {return engine.read().loadedFiles;},
       get outputNode() {return output;}, get muteMask() {return muteMask;},
