@@ -5,7 +5,8 @@ import {createRf5c164Monitor,applyRf5c164Write,describeRf5c164Monitor} from './r
 
 // Replay the chip writes up to the audible sample. Keep one RAM image even for
 // tracks that repeatedly upload different instruments to the same address.
-export function createRf5c68Cursor(buffer) {
+export function createRf5cWaveCursor(buffer,chip) {
+  const write = chip+'-write', data = chip+'-data', memoryWrite = chip+'-memory-write';
   let state, ram, present, revision = 0;
   const cursor = createPcmMonitorCursor(buffer,() => {
     state = createRf5c164Monitor();
@@ -13,9 +14,9 @@ export function createRf5c68Cursor(buffer) {
     present = new Uint8Array(65536);
     revision++;
   },(event,next,parser) => {
-    if (!event.chipIndex && event.type === 'rf5c68-write') {
+    if (!event.chipIndex && event.type === write) {
       applyRf5c164Write(state,event.register,event.value,next,parser.position);
-    } else if (!event.chipIndex && (event.type === 'rf5c68-data' || event.type === 'rf5c68-memory-write')) {
+    } else if (!event.chipIndex && (event.type === data || event.type === memoryWrite)) {
       const offset = (state.ramBank << 12) | event.offset;
       const bytes = event.data ?? Uint8Array.of(event.value);
       ram.set(bytes,offset); present.fill(1,offset,offset+bytes.length); revision++;
@@ -43,11 +44,68 @@ export function createRf5c68Cursor(buffer) {
   };
 }
 
-export function mountRf5c68Monitor(root) {
-  root.innerHTML = '<div class="fm-channels" role="group" aria-label="Inspect RF5C68 channel"></div><p></p><canvas width="640" height="96" style="max-width:100%" aria-label="Wave RAM from sample start"></canvas><small></small>';
+export function mountRf5cWaveMonitor(root,buffer,chip,channelTable) {
+  root.id = chip+'WaveMonitor';
+  root.innerHTML = '<div class="fm-channels" role="group" aria-label="Inspect '+chip.toUpperCase()+' channel"></div><p></p><canvas width="640" height="96" style="max-width:100%" aria-label="Wave RAM from sample start"></canvas><small></small>';
   const group = root.querySelector('div'), info = root.querySelector('p');
   const canvas = root.querySelector('canvas'), caption = root.querySelector('small');
-  let cursor, selected = 0, waveKey, ready = false;
+  const toggle = document.createElement('input');
+  toggle.type = 'checkbox';
+  const label = document.createElement('label');
+  label.append(toggle, ' Show all PCM waveforms');
+  const detail = document.createElement('div');
+  detail.append(group, info, canvas, caption);
+  root.append(detail);
+  const overview = document.createElement('div');
+  overview.hidden = true;
+  root.prepend(label);
+  root.append(overview);
+  const plots = [];
+  let table = channelTable;
+  toggle.onchange = () => {
+    if (toggle.checked && !plots.length) {
+      if (!table) {
+        table = document.createElement('table');
+        table.className = 'psg-channels';
+        table.setAttribute('aria-label', 'RF5C68 PCM channels');
+        const header = table.createTHead().insertRow();
+        for (const name of ['Channel','Enable','Volume','Pan L','Pan R','Step','Start','Loop']) {
+          const cell = document.createElement('th');
+          cell.scope = 'col';
+          cell.textContent = name;
+          header.append(cell);
+        }
+        table.createTBody();
+        overview.style.overflowX = 'auto';
+        overview.append(table);
+      }
+      for (let i = 0; i < 8; i++) {
+        const name = 'PCM' + (i + 1);
+        const plot = document.createElement('canvas');
+        plot.width = 160;
+        plot.height = 24;
+        plot.style.maxWidth = '100%';
+        plot.style.display = 'block';
+        plot.style.margin = '2px auto 0';
+        plot.setAttribute('aria-label', name + ' sample waveform');
+        if (!channelTable) {
+          const row = table.tBodies[0].insertRow();
+          const title = document.createElement('th');
+          title.scope = 'row';
+          title.textContent = name;
+          row.append(title);
+          for (let j = 1; j < table.tHead.rows[0].cells.length; j++) row.insertCell();
+        }
+        plots.push({plot, key: null});
+      }
+    }
+    if (channelTable) {
+      detail.hidden = toggle.checked;
+      if (!toggle.checked) plots.forEach(({plot}) => plot.remove());
+    }
+    if (ready) display();
+  };
+  let cursor = createRf5cWaveCursor(buffer,chip), selected = 0, waveKey, ready = false;
   const buttons = Array.from({length:8},(_,i) => {
     const button = document.createElement('button');
     button.type = 'button'; button.textContent = 'CH'+(i+1);
@@ -65,6 +123,35 @@ export function mountRf5c68Monitor(root) {
     const text = 'Volume '+ch.volume+' · Pan L/R '+ch.panLeft+'/'+ch.panRight+' · Step '+ch.step+
       ' · Start '+hex(ch.startAddress)+' · Loop '+hex(ch.loopAddress);
     if (info.textContent !== text) info.textContent = text;
+    detail.hidden = toggle.checked;
+    overview.hidden = Boolean(channelTable) || !toggle.checked;
+    canvas.hidden = caption.hidden = toggle.checked;
+    if (toggle.checked) {
+      const waves = new Map();
+      plots.forEach((entry, i) => {
+        const row = table.tBodies[0].rows[i];
+        if (!row) return;
+        const channel = channels[i];
+        if (!channelTable) {
+          row.classList.toggle('is-active', state.enabled && channel.enabled);
+          const values = [channel.enabled ? 'ON' : 'OFF', channel.volume, channel.panLeft,
+            channel.panRight, channel.step, hex(channel.startAddress), hex(channel.loopAddress)];
+          values.forEach((value, j) => {
+            const cell = row.cells[j + 1];
+            if (cell.textContent !== String(value)) cell.textContent = String(value);
+          });
+        }
+        if (entry.plot.parentElement !== row.cells[0]) row.cells[0].append(entry.plot);
+        const start = channel.startAddress;
+        const key = start + '-' + cursor.revision;
+        if (entry.key === key) return;
+        if (!waves.has(start)) waves.set(start, cursor.waveform(start, entry.plot.width));
+        const wave = waves.get(start);
+        drawWave(entry.plot, wave.min, wave.max);
+        entry.key = key;
+      });
+      return;
+    }
     const key = ch.startAddress+'-'+cursor.revision;
     if (waveKey === key) return;
     waveKey = key;
@@ -72,15 +159,27 @@ export function mountRf5c68Monitor(root) {
     drawWave(canvas,wave.min,wave.max);
     caption.textContent = wave.length ? 'Wave RAM · '+wave.length+' bytes from '+hex(ch.startAddress) : 'No sample bytes before the loop marker or unwritten RAM.';
   }
+  function showStatus(message) {
+    if (channelTable) plots.forEach(({plot}) => plot.remove());
+    detail.hidden = false;
+    info.textContent = message;
+    overview.hidden = canvas.hidden = true;
+    caption.textContent = '';
+    waveKey = null;
+  }
   return {
-    load(buffer) {cursor = buffer ? createRf5c68Cursor(buffer) : null; selected = 0; waveKey = null; ready = false;},
+    root,
     render(position,looping) {
       if (!cursor) return;
       try {
         ready = cursor.seek(Math.max(0,Math.floor(position)),looping);
-        if (ready) {canvas.hidden = false; display();}
-        else {info.textContent = 'Reading RF5C68 commands…'; canvas.hidden = true; caption.textContent = ''; waveKey = null;}
-      } catch (error) {cursor = null; ready = false; info.textContent = error.message; canvas.hidden = true; caption.textContent = '';}
+        if (ready) display();
+        else showStatus('Reading '+chip.toUpperCase()+' commands…');
+      } catch (error) {
+        cursor = null;
+        ready = false;
+        showStatus(error.message);
+      }
     }
   };
 }

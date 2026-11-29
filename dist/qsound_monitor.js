@@ -94,6 +94,19 @@ export function pcmAuditionRange(cursor,channel){
     sampleAt:i=>((rom[base+((origin+i)&65535)]<<24)>>24)/128};
 }
 
+function drawPcmRange(canvas,rom,bank,start,end,repeat){
+  const length=(end-start)&65535,base=bank*65536,first=Math.min(length,65536-start);
+  if(!length || base+start+first>rom.length || base+length-first>rom.length)return false;
+  let pcm=rom.subarray(base+start,base+start+first);
+  if(first<length){
+    const wrapped=new Uint8Array(length);
+    wrapped.set(pcm);wrapped.set(rom.subarray(base,base+length-first),first);pcm=wrapped;
+  }
+  drawSampleWave(canvas,{kind:'PCM',pcm,length});
+  drawLoopRegion(canvas,start,length,end,repeat);
+  return true;
+}
+
 export function mountQSoundMonitor(root){
   root.innerHTML='<div class="fm-channels" role="group" aria-label="QSound voice type"><button type="button" aria-pressed="true">PCM</button><button type="button" aria-pressed="false">ADPCM</button></div><div class="fm-channels" role="group" aria-label="QSound PCM channel"></div><p></p><canvas width="768" height="112" style="width:100%;max-width:48rem;background:#102c43" aria-label="Selected PCM range with loop region" hidden></canvas><button type="button" class="pcm-audition" style="touch-action:none" hidden>Hold to audition</button><audio controls aria-label="Audition last ADPCM hit" hidden></audio>';
   const [modes,group]=root.querySelectorAll('div'),caption=root.querySelector('p'),canvas=root.querySelector('canvas');
@@ -101,6 +114,70 @@ export function mountQSoundMonitor(root){
   const audio=root.querySelector('audio');
   let adpcm=false,voice=0,playing=false,url=null;
   const hold=root.querySelector('.pcm-audition');
+  const toggle=document.createElement('input'),label=document.createElement('label');
+  toggle.type='checkbox';label.append(toggle,' Show all waveforms');
+  const detail=document.createElement('div');
+  detail.append(group,canvas,hold,audio);
+  root.append(label,caption,detail);
+  const overviews=[{},{}];
+  let overview=overviews[0];
+  toggle.onchange=()=>{
+    stopPcm();clearAudio();previous='';
+    overview.enabled=toggle.checked;
+    if(toggle.checked && !overview.table){
+      const table=document.createElement('table');
+      table.className='psg-channels';
+      table.setAttribute('aria-label',adpcm?'QSound ADPCM last hits':'QSound PCM channel waveforms');
+      const headings=adpcm?['Voice','Last hit','ROM bank','Start','End (exclusive)','Volume']:
+        ['Channel','ROM bank','Rate','Pan','Echo send'];
+      const header=table.createTHead().insertRow();
+      for(const text of headings){
+        const th=document.createElement('th');th.scope='col';th.textContent=text;header.append(th);
+      }
+      const body=table.createTBody();
+      overview.rows=Array.from({length:adpcm?3:16},(_,i)=>{
+        const row=body.insertRow(),title=document.createElement('th');
+        const plot=document.createElement('canvas'),name=(adpcm?'Voice ':'CH')+(i+1);
+        plot.width=160;plot.height=32;
+        plot.setAttribute('aria-label',name+(adpcm?' last hit waveform':' PCM range with loop region'));
+        title.scope='row';title.append(name,plot);row.append(title);
+        for(let j=1;j<headings.length;j++)row.insertCell();
+        return {row,plot,key:null};
+      });
+      overview.table=table;
+      root.append(table);
+    }
+    render(position,loop,playing);
+  };
+  function showHits(){
+    overview.rows.forEach((entry,i)=>{
+      const hit=cursor.hits[i];
+      if(entry.hit===hit)return;
+      entry.hit=hit;
+      const values=hit?[(hit.time/44100).toFixed(3)+' s',hex(hit.bank),hex(hit.start),hex(hit.end),hit.volume]:
+        ['—','—','—','—','—'];
+      values.forEach((value,j)=>{entry.row.cells[j+1].textContent=value;});
+      const wave=hit && decodeQSoundHit(hit,entry.plot.width);
+      entry.plot.hidden=!wave;
+      if(wave)drawWave(entry.plot,wave.min,wave.max);
+      else if(hit)entry.row.cells[1].append(hit.start===hit.end?' · Empty range':' · Incomplete ROM');
+    });
+  }
+  function showOverview(){
+    overview.rows.forEach((entry,i)=>{
+      const v=cursor.chip.voices[i],configured=cursor.chip.lastWrites[i*8+5]>=0;
+      const data=[hex(v.bank),String(v.rate),hex(v.pan),String(v.echoSend)];
+      data.forEach((value,j)=>{
+        const cell=entry.row.cells[j+1];
+        if(cell.textContent!==value)cell.textContent=value;
+      });
+      const start=v.address&65535,end=v.end&65535,repeat=v.loop&65535;
+      const key=[configured,v.bank,start,end,repeat,cursor.revision].join(',');
+      if(key===entry.key)return;
+      entry.key=key;
+      entry.plot.hidden=!configured || !drawPcmRange(entry.plot,cursor.chip.rom,v.bank,start,end,repeat);
+    });
+  }
   let context=null,source=null;
   function stopPcm(){
     if(!source)return;
@@ -152,6 +229,9 @@ export function mountQSoundMonitor(root){
     URL.revokeObjectURL(url);url=null;
   }
   function selectMode(value){
+    if(overview.table)overview.table.hidden=true;
+    overview=overviews[value?1:0];
+    toggle.checked=Boolean(overview.enabled);
     adpcm=value;previous='';clearAudio();stopPcm();hold.hidden=true;
     modes.children[0].setAttribute('aria-pressed',String(!adpcm));
     modes.children[1].setAttribute('aria-pressed',String(adpcm));
@@ -174,15 +254,21 @@ export function mountQSoundMonitor(root){
     playing=active;
     if(!buffer || failure)return;
     try{
-      if(!cursor || target<position){cursor=createQSoundCursor(buffer);previous='';}
+      if(!cursor || target<position){cursor=createQSoundCursor(buffer);previous='';overviews[0].rows?.forEach(entry=>entry.key=null);}
       position=target;loop=looping;
+      const all=toggle.checked;
+      detail.hidden=all;
+      if(overview.table)overview.table.hidden=!all;
+      caption.hidden=all;
       Array.from(group.children).forEach((button,i)=>{
         const pressed=String(i===(adpcm?voice:selected));
         if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
       });
       if(!cursor.seek(target,loop)){
+        if(overview.table)overview.table.hidden=true;caption.hidden=false;
         clearAudio();hold.hidden=true;caption.textContent='Reading QSound commands…';canvas.hidden=true;previous='';return;
       }
+      if(all){if(adpcm)showHits();else showOverview();return;}
       if(adpcm){
         const hit=cursor.hits[voice];
         const key=['adpcm',voice,hit?.time,active].join(',');
@@ -207,29 +293,27 @@ export function mountQSoundMonitor(root){
       if(key===previous)return;
       previous=key;canvas.hidden=true;stopPcm();hold.hidden=true;
       if(!configured){caption.textContent='No PCM range configured on CH'+(selected+1)+'.';return;}
-      const base=v.bank*65536,first=Math.min(length,65536-start);
+
       caption.textContent='Bank '+hex(v.bank)+' · Start '+hex(start)+' · End '+hex(end)+' (exclusive) · Loop '+(repeat?hex((end-repeat)&65535)+' ('+repeat+' bytes)':'off')+' · Rate '+v.rate;
       if(!v.rate)caption.textContent+=' · Stopped at this position';
       if(!length)return;
-      if(base+start+first>chip.rom.length || base+length-first>chip.rom.length){
+      if(!drawPcmRange(canvas,chip.rom,v.bank,start,end,repeat)){
         caption.textContent+=' · Range outside loaded ROM';return;
       }
-      let pcm=chip.rom.subarray(base+start,base+start+first);
-      if(first<length){
-        const wrapped=new Uint8Array(length);wrapped.set(pcm);wrapped.set(chip.rom.subarray(base,base+length-first),first);pcm=wrapped;
-      }
       canvas.hidden=false;
-      drawSampleWave(canvas,{kind:'PCM',pcm,length});
       canvas.setAttribute('aria-label','Selected PCM range with loop region');
-      drawLoopRegion(canvas,start,length,end,repeat);
       hold.hidden=active;
       hold.disabled=!pcmAuditionRange(cursor,selected);
       if(!active && v.rate && hold.disabled)caption.textContent+=' · Incomplete ROM data';
-    }catch(error){stopPcm();hold.hidden=true;failure=true;caption.textContent=error.message;canvas.hidden=true;}
+    }catch(error){if(overview.table)overview.table.hidden=true;caption.hidden=false;stopPcm();hold.hidden=true;failure=true;caption.textContent=error.message;canvas.hidden=true;}
   }
   return {render,hide(){stopPcm();if(!audio.paused)audio.pause();},load(bytes){
     if(buffer===bytes)return;
     stopPcm();if(context){void context.close();context=null;}
+    for(const state of overviews){
+      state.table?.remove();state.table=null;state.rows=null;state.enabled=false;
+    }
+    detail.hidden=caption.hidden=false;
     clearAudio();voice=0;playing=false;selectMode(false);buffer=bytes;cursor=null;previous='';selected=position=0;failure=false;loop=false;canvas.hidden=true;caption.textContent='';
   }};
 }
