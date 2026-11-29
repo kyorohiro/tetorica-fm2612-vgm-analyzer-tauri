@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "tetorica-fm2612-vgm-analyzer-tauri"
-version = "0.100.11"
+version = "0.100.12"
 dependencies = [
  "serde",
  "serde_json",
