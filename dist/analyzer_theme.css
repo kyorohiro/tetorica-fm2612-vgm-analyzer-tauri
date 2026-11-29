@@ -368,14 +368,38 @@ pre { border: 1px solid var(--line); border-radius: 7px; background: #fffaf1; co
 
 .fm-operator-values .op-key-on {font-weight:700;color:#174b26;box-shadow:inset 3px 0 #429553}
 
-:is(#qsoundMonitor, #nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor) .fm-channels { display: flex; flex-wrap: wrap; }
-:is(#qsoundMonitor, #nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor) .fm-channels button { min-width: 3em; min-height: 28px; padding: 2px 5px; font-size: .8rem; }
-:is(#qsoundMonitor, #nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor) .fm-channels button::before { content: none; }
+:is(#qsoundMonitor, #nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor, .segapcm-monitor) .fm-channels { display: flex; flex-wrap: wrap; }
+:is(#qsoundMonitor, #nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor, .segapcm-monitor) .fm-channels button { min-width: 3em; min-height: 28px; padding: 2px 5px; font-size: .8rem; }
+:is(#qsoundMonitor, #nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor, .segapcm-monitor) .fm-channels button::before { content: none; }
 #oki6295Monitor .oki-recent-start { box-shadow: inset 0 0 0 3px #dc862b; }
 
-:is(#nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor) dl { display: grid; grid-template-columns: max-content auto; gap: .25em 1em; }
-:is(#nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor) dd { margin: 0; font-variant-numeric: tabular-nums; }
+:is(#nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor, .segapcm-monitor) dl { display: grid; grid-template-columns: max-content auto; gap: .25em 1em; }
+:is(#nesVoiceMonitor, #spcVoicePanel, #vsuVoicePanel, #scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor, .segapcm-monitor) dd { margin: 0; font-variant-numeric: tabular-nums; }
 
 #vsuVoicePanel dl[hidden] { display: none; }
 
-:is(#scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor) .fm-channels button.is-key-on { box-shadow: inset 0 -4px #45a54c; }
+:is(#scspSlotPanel, #spuVoicePanel, #sidVoicePanel, #rf5c68Monitor, .c140-monitor, .c352-monitor, .k053260-monitor, .k054539-monitor, .segapcm-monitor) .fm-channels button.is-key-on { box-shadow: inset 0 -4px #45a54c; }
+
+:is(.scc-monitor, .huc6280-monitor, .wonderswan-monitor) table { width: 100%; max-width: 48rem; border-collapse: collapse; }
+:is(.scc-monitor, .huc6280-monitor, .wonderswan-monitor) th, :is(.scc-monitor, .huc6280-monitor, .wonderswan-monitor) td { padding: .2rem .35rem; text-align: center; }
+:is(.scc-monitor, .huc6280-monitor, .wonderswan-monitor) tbody tr + tr { border-top: 1px solid #d9c9bb; }
+.scc-monitor td:nth-child(2) { width: 52%; }
+:is(.scc-monitor, .huc6280-monitor, .wonderswan-monitor) svg { display: block; width: 100%; height: 2.5rem; color: #a52118; background: #fff9f0; }
+
+:is(.huc6280-monitor, .wonderswan-monitor) { overflow-x: auto; }
+:is(.huc6280-monitor, .wonderswan-monitor) table { table-layout: fixed; min-width: 34em; font-variant-numeric: tabular-nums; }
+:is(.huc6280-monitor, .wonderswan-monitor) tbody :is(th, td) { white-space: nowrap; }
+:is(.huc6280-monitor, .wonderswan-monitor) thead th:first-child { width: 3em; }
+:is(.huc6280-monitor, .wonderswan-monitor) thead th:nth-child(2) { width: 6.5em; }
+:is(.huc6280-monitor, .wonderswan-monitor) thead th:nth-child(4),
+:is(.huc6280-monitor, .wonderswan-monitor) thead th:nth-child(5),
+:is(.huc6280-monitor, .wonderswan-monitor) thead th:nth-child(6) { width: 4em; }
+:is(.huc6280-monitor, .wonderswan-monitor) thead th:last-child { width: 3em; }
+
+.wonderswan-monitor table { min-width: 39em; }
+.wonderswan-monitor thead th:nth-child(4) { width: 9em; }
+
+.msm5205-monitor { max-width: 44rem; font-variant-numeric: tabular-nums; }
+.msm5205-monitor dl { display: grid; grid-template-columns: max-content 1fr; gap: .15em 1em; }
+.msm5205-monitor dd, .msm5205-monitor figure { margin: 0; }
+.msm5205-monitor svg { display: block; width: 100%; height: 4rem; background: #fff9f0; color: #a52118; }
