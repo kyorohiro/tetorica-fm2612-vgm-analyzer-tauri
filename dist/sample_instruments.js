@@ -26,6 +26,37 @@ export function mountSampleInstruments(root,jump,config){
     for(const control of [select,play,download,...extraButtons,go])control.disabled=!enabled;
   }
   const audio=root.querySelector('audio'),status=root.querySelector('p');
+  let direction;
+  if(config.variants){
+    const label=document.createElement('label');direction=document.createElement('select');
+    label.append('Direction ',direction);select.parentElement.after(label);
+    direction.onchange=()=>{stop();selectionChanged();};
+  }
+  function selected(){
+    const item=scan?.items[select.selectedIndex];
+    return direction && item ? config.variants(item)[direction.selectedIndex] : item;
+  }
+  function selectInstrument(){
+    if(direction){
+      const item=scan?.items[select.selectedIndex];
+      const variants=item ? config.variants(item) : [];
+      direction.replaceChildren(...variants.map(v=>new Option(v.direction===1?'Forward':'Reverse')));
+      direction.disabled=variants.length<2;
+    }
+    selectionChanged();
+  }
+  let wave;
+  if(config.draw){
+    wave=document.createElement('canvas');wave.width=640;wave.height=96;
+    wave.style.maxWidth='100%';wave.setAttribute('aria-label',config.name+' instrument waveform');
+    root.append(wave);
+  }
+  function selectionChanged(){
+    const item=selected();
+    status.textContent=item?(config.notice?.(item)??''):'No instruments found.';
+    if(wave)config.draw(wave,item);
+    if(config.canPreview)play.disabled=download.disabled=!item || !config.canPreview(item);
+  }
   let scan=null,done=false,timer,url=null,token=0;
   function stop(){
     token++;
@@ -33,6 +64,8 @@ export function mountSampleInstruments(root,jump,config){
     audio.hidden=true;
   }
   function reset(){
+    if(wave)wave.hidden=true;
+    if(direction){direction.replaceChildren();direction.disabled=true;}
     clearTimeout(timer);stop();scan=null;done=false;root.hidden=true;
     select.replaceChildren();enableControls(false);status.textContent='';
   }
@@ -44,26 +77,26 @@ export function mountSampleInstruments(root,jump,config){
         select.add(new Option(config.label(item)+' · '+(item.time/44100).toFixed(3)+' s',i));
       }
       enableControls(scan.items.length>0);
-      status.textContent=scan.items.length?(config.notice?.(scan.items[0])??''):'No instruments found.';
+      selectInstrument();
     }catch(error){done=true;status.textContent=error.message;}
   }
-  select.onchange=()=>{stop();status.textContent=config.notice?.(scan.items[select.selectedIndex])??'';};
+  select.onchange=()=>{stop();selectInstrument();};
   play.onclick=async()=>{
     stop();const id=token;
     try{
-      const wav=config.audition(scan.items[select.selectedIndex]);
+      const wav=config.audition(selected());
       if(!wav){status.textContent='Incomplete ROM data';return;}
       url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
       audio.src=url;audio.hidden=false;await audio.play();
     }catch(error){if(id===token)status.textContent=error.message;}
   };
   download.onclick=()=>{
-    const item=scan.items[select.selectedIndex];
+    const item=selected();
     const wav=config.wav(item);
     if(!wav){status.textContent='Incomplete ROM data';return;}
     saveFile(wav,config.wavName(item,select.selectedIndex),'audio/wav');
   };
-  go.onclick=()=>{stop();jump(scan.items[select.selectedIndex].time);};
+  go.onclick=()=>{stop();jump(selected().time);};
   reset();
   return {reset,show(visible,bytes){
     clearTimeout(timer);root.hidden=!visible;
