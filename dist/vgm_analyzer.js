@@ -1,6 +1,6 @@
 import {createPcmMonitorCursor} from './pcm_monitor_cursor.js';
 import {mountSegaPcmMonitor} from './segapcm_monitor.js';
-import {mountWonderSwanMonitor} from './wonderswan_monitor.js';
+import {createWonderSwanNoteCursor,mountWonderSwanMonitor} from './wonderswan_monitor.js';
 import {mountOpl3FmMonitor} from './opl3_fm_monitor.js';
 import {mountOpl4PcmMonitor} from './ymf278b_pcm_monitor.js';
 import {mountY8950AdpcmMonitor} from './y8950_adpcm_monitor.js';
@@ -25,7 +25,7 @@ import {mountOki6295Monitor} from './oki6295_monitor.js';
 import {mountFm2612VoiceView,mountOpmEnvelope} from './fm2612_voice_view.js?v=opn-channels-1';
 import {createSynthOutputVisualizer} from './synth/synth_output_visualizer.js';
 import {consoleVgmChip} from './console_vgm.js';
-import {createWonderSwanMonitor,applyWonderSwanWrite,describeWonderSwanNotes,extractWonderSwanNotes} from './wonderswan_notes.js?v=pokey-vgm-1';
+import {createWonderSwanMonitor,describeWonderSwanNotes,extractWonderSwanNotes} from './wonderswan_notes.js?v=pokey-vgm-1';
 import {createAudioPreferences, effectDefaults} from './audio_preferences.js?v=pokey-vgm-1&mix=console-songs-1';
 import {mountSpcAnalyzer} from './spc_analyzer.js?v=voice-preview-1';
 import {mountSpcNoteish} from './spc_noteish.js?v=snes-score-1';
@@ -42,7 +42,7 @@ import {mountOplMonitor} from './opl_monitor.js?v=pokey-vgm-1';
 import {mountSbiExports} from './sbi_ui.js?v=pokey-vgm-1';
 import {mountScoreGroups,getScoreGroups} from './score_group_ui.js';
 import {createOpl3Monitor,applyOpl3Write,describeOpl3Notes} from './ymf262_notes.js?v=pokey-vgm-1';
-import {createNesMonitor,applyNesWrite,describeNesNotes} from './nes_notes.js?v=pokey-vgm-1';
+import {advanceNesNotes,createNesMonitor,applyNesWrite,describeNesNotes} from './nes_notes.js?v=pokey-vgm-1';
 import {createDefaultTfiPreset, findOperatorFromSlotOffset, cloneTfiPreset, presetSignature, decodeKeyOnChannel, extractTfiPatchesFromVgm} from './tfi_extract.js?v=pokey-vgm-1';
 import {createStoredZipBytes} from './stored_zip.js';
 import { arcadePartChannels, dualOpnParts, createPlaybackEngine, selectPlaybackConfiguration, detectPlaybackChipKindFromVgm, detectPlaybackChipKind } from './playback_core.js?v=pokey-vgm-1&mix=console-songs-1';
@@ -58,7 +58,12 @@ import {exportOpm, extractOpmPatches} from './opm_export.js?v=pokey-vgm-1';
 import {createOpmNoteTracker} from './opm_notes.js?v=pokey-vgm-1';
 import {mountOpmMonitor, observeOpmEngine} from './opm_monitor.js?v=channel-list-1';
 import { msxMuteControls, applyMsxMute } from './msx_mutes.js';
-import {mountAy8910Monitor} from './ay8910_monitor.js?v=common-mutes-1';
+import {DmgLengths,mountDmgLengths} from './gameboy_length.js';
+import {mountDmgSweep} from './gameboy_sweep_history.js';
+import {mountDmgEnvelopeHistory} from './gameboy_envelope_history.js';
+import {mountPsgVolumeHistory} from './psg_volume_history.js';
+import {createOpnEnvelopeCursor} from './opn_ssg_envelope.js';
+import {mountAy8910Monitor,mountAyEnvelope} from './ay8910_monitor.js?v=shared-envelope-1';
 import {mountYm2413Monitor} from './ym2413_monitor.js';
 import {mountPokeyMonitor} from './pokey_monitor.js?v=pokey-vgm-1';
 import { mountTfiInfo } from "./tfi_info.js?v=instrument-chips-1";
@@ -69,7 +74,7 @@ import { seekPlayback } from './seek_playback.js';
 import { timelinePlaybackPosition } from './note_timeline.js';
 import { describeToneNotes } from './tone_notes.js?v=pokey-vgm-1';
 import {drawGameboyWave} from './js/gameboy_wave_canvas.js';
-import { createGameboyMonitor, gameboyChannelSettings, applyGameboyWrite, describeGameboyNotes } from './gameboy_notes.js?v=gb-jump-1';
+import { advanceGameboyNotes, createGameboyMonitor, gameboyChannelSettings, applyGameboyWrite, describeGameboyNotes } from './gameboy_notes.js?v=gb-jump-1';
 import { midiChipKind } from "./vgm_notes.js?v=pokey-vgm-1";
 import { renderFretboard, FRET_TRAIL_MS, createFretboardTracker } from "./fretboard.js?v=hand-position-2";
 import { exportAnalysisMidi, exportNoteAnalysisMidi } from "./analyzer_core.js?v=pokey-vgm-1&mix=console-songs-1";
@@ -682,6 +687,7 @@ let monitorFrequencyHigh = [0, 0];
 let opnAdpcm = null;
 let psgMonitor = createPsgMonitor(currentChipKind);
 let toneChannels = [];
+let wonderSwanNoteCursor;
 let apuNoteMonitor = createGameboyMonitor();
 let apuNoteChannels = [];
 let ym2413NoteChannels = [];
@@ -1376,7 +1382,12 @@ function ensureChannelMonitorRenderTimer() {
 // Note-ish/fretboard history timestamps use song time (the VGM's own sample
 // position), not wall-clock time: it freezes while paused and jumps correctly
 // on seek, so the ghost trail does not keep aging/fading while nothing plays.
+function wonderSwanNotePosition(){
+  return timelineSelectionPending && seekSelection!==null ? seekSelection : Math.max(0,Math.floor(playbackHeadSample()));
+}
+
 function songTimeMs() {
+  if(currentChipKind==='wonderswan')return wonderSwanNotePosition()/44.1;
   if(spcView.active)return spcView.state.positionSeconds*1000;
   return (player?.processedWaitSamples ?? 0) / 44.1;
 }
@@ -1393,6 +1404,8 @@ function ensureNoteishRenderTimer() {
     return;
   }
   noteishRenderTimer = window.setInterval(() => {
+    if(wonderSwanNoteCursor && currentChipKind==='wonderswan' && (!noteishPanel.hidden || player?.isPlaying()))
+      wonderSwanNoteCursor.read(wonderSwanNotePosition(),loopCheckbox.checked);
     if (noteishPanel.hidden) {
       return;
     }
@@ -1600,11 +1613,11 @@ function resetYm2413NoteChannels() {
   requestChannelMonitorRender();
 }
 
-function updateApuNoteMonitor() {
+function updateApuNoteMonitor(now=songTimeMs()) {
   if (!apuNoteChannels.length) apuNoteChannels = Array.from({length:currentChipKind==='msx'?describeMsxNotes(apuNoteMonitor).length:currentChipKind==='wonderswan'?4:currentChipKind==='huc6280'?6:isOpl(currentChipKind)?9:['ymf262','ymf278b'].includes(currentChipKind)?18:currentChipKind==='nes'&&(noteishHeader.nesApuClock&0x80000000)?4:3}, (_,index)=>({...buildMonitorChannel(index), apu:true, toneMidi:null, label:`${isOpl(currentChipKind)?currentChipKind.toUpperCase():['ymf262','ymf278b'].includes(currentChipKind)?`${currentChipKind.toUpperCase()}${currentChipKind==='ymf278b'?' FM':''}`:currentChipKind==='nes'?'NES':'GB'} CH${index+1}`, apuType: index===2?(currentChipKind==='nes'?'Triangle':'Wave'):(currentChipKind==='nes'?'Pulse':'Square')}));
-  const now = songTimeMs();
   (currentChipKind==='msx'?describeMsxNotes(apuNoteMonitor):currentChipKind==='wonderswan'?describeWonderSwanNotes(apuNoteMonitor,noteishHeader.wonderswanClock & 0x3fffffff):currentChipKind==='huc6280'?describeHuc6280Notes(apuNoteMonitor,noteishHeader.huc6280Clock & 0x3fffffff):isOpl(currentChipKind)?describeOplNotes(apuNoteMonitor,noteishHeader[`${currentChipKind}Clock`]&0x3fffffff):['ymf262','ymf278b'].includes(currentChipKind)?describeOpl3Notes(apuNoteMonitor,noteishHeader[`${currentChipKind}Clock`] & 0x3fffffff,currentChipKind):currentChipKind==='nes'?describeNesNotes(apuNoteMonitor,noteishHeader.nesApuClock & 0x3fffffff):describeGameboyNotes(apuNoteMonitor)).forEach((note,i)=>{
     const ch = apuNoteChannels[i];
+    ch.steppedPitch = (currentChipKind === "wonderswan" && i === 2) || (currentChipKind === "gameboy" && i === 0) || (currentChipKind === "nes" && i < 2);
     if(currentChipKind==='nes'||currentChipKind==='msx'){ch.label=note.name;ch.apuType=note.type;}
     const modeChanged = ["wonderswan","huc6280"].includes(currentChipKind) && ch.apuType !== note.type;
     if (["wonderswan","huc6280"].includes(currentChipKind)) {
@@ -1628,7 +1641,7 @@ function updateApuNoteMonitor() {
 
 function resetApuNoteChannels() {
   if(currentChipKind==='nes'){nesChannelMutes.length=(noteishHeader.nesApuClock&0x80000000)?6:5;if(nesChannelMutes.length===6)nesChannelMutes[5]??=false;}
-  apuNoteMonitor = currentChipKind==='msx'?createMsxNoteMonitor(noteishHeader):currentChipKind==='wonderswan'?createWonderSwanMonitor():currentChipKind==='huc6280'?createHuc6280Monitor():isOpl(currentChipKind)?createOplMonitor():['ymf262','ymf278b'].includes(currentChipKind)?createOpl3Monitor():currentChipKind==='nes'?createNesMonitor(!!(noteishHeader.nesApuClock & 0x80000000)):createGameboyMonitor();
+  apuNoteMonitor = currentChipKind==='msx'?createMsxNoteMonitor(noteishHeader):currentChipKind==='wonderswan'?createWonderSwanMonitor(noteishHeader.wonderswanClock&0x3fffffff):currentChipKind==='huc6280'?createHuc6280Monitor():isOpl(currentChipKind)?createOplMonitor():['ymf262','ymf278b'].includes(currentChipKind)?createOpl3Monitor():currentChipKind==='nes'?createNesMonitor(!!(noteishHeader.nesApuClock & 0x80000000),noteishHeader.nesApuClock&0x3fffffff):createGameboyMonitor(noteishHeader.gameBoyDmgClock);
   apuNoteChannels = [];
   updateApuNoteMonitor();
   requestNoteishRender();
@@ -1677,7 +1690,10 @@ function renderGameboySettings(monitor,mutes,chipIndex) {
         tab.click();
         void gbInstrumentViews[chipIndex].openGameboyInstrument(key);
       };
-      card.append(button, open, list);
+      const length=document.createElement('div');
+      length.dataset.lengthCounter='';length.hidden=true;
+      card.append(button, open, list,length);
+      if(i===0)card.append(document.getElementById('gameboySweepHistory'));
       cards.append(card);
     }
     const open = card.children[1];
@@ -1693,7 +1709,7 @@ function renderGameboySettings(monitor,mutes,chipIndex) {
     button.setAttribute('aria-pressed', String(!mutes[i]));
     button.classList.toggle('is-muted', mutes[i]);
     fields.forEach(([,value], index) => {
-      const cell = card.lastElementChild.children[index * 2 + 1];
+      const cell = card.children[2].children[index * 2 + 1];
       if (cell.textContent === value) return;
       if (cell.textContent && !cards.closest('[hidden]')) {
         for (const animation of cell.getAnimations()) animation.cancel();
@@ -1853,6 +1869,8 @@ function pruneChannelNoteHistory(channel, now = songTimeMs()) {
   // O(n*k) here specifically (pruning runs on every note/pitch push).
   let dropCount = 0;
   while (dropCount < history.length && history[dropCount].time < cutoff) dropCount++;
+  // Keep the pitch held across the left edge of the sweep graph.
+  if (channel.steppedPitch && dropCount && history[dropCount-1].midiFloat !== null) dropCount--;
   if (dropCount > 0) history.splice(0, dropCount);
 }
 
@@ -2192,13 +2210,15 @@ function renderNoteishOverviewGraph() {
     let lastPoint = null;
     let path = "";
 
+    const stepped = channel.steppedPitch;
     for (const point of channel.noteHistory) {
+      const age = now - point.time;
+      const x = 42 + (694 * (1 - clamp(age / NOTEISH_HISTORY_WINDOW_MS, 0, 1)));
+      if (stepped && lastPoint) path += 'H' + x.toFixed(2);
       if (point.midiFloat === null) {
         lastPoint = null;
         continue;
       }
-      const age = now - point.time;
-      const x = 42 + (694 * (1 - clamp(age / NOTEISH_HISTORY_WINDOW_MS, 0, 1)));
       const y = noteishOverviewY(point.midiFloat);
       // One SVG path per channel, rather than two DOM nodes per history point.
       // Keep every pitch and key-off break; only the drawing representation changes.
@@ -2207,13 +2227,14 @@ function renderNoteishOverviewGraph() {
       lastPoint = { x, y };
     }
 
+    if (stepped && lastPoint) path += 'H736';
     const latest = channel.noteHistory[channel.noteHistory.length - 1];
     let marker = "";
     if (latest && latest.midiFloat !== null) {
       const age = now - latest.time;
       const x = 42 + (694 * (1 - clamp(age / NOTEISH_HISTORY_WINDOW_MS, 0, 1)));
       const y = noteishOverviewY(latest.midiFloat);
-      marker = `<circle cx="${x}" cy="${y}" r="4.5" fill="${channelColors[index % channelColors.length]}" />`;
+      marker = `<circle cx="${stepped ? 736 : x}" cy="${y}" r="4.5" fill="${channelColors[index % channelColors.length]}" />`;
     }
 
     channelSvg += `
@@ -2296,7 +2317,7 @@ function renderNoteishGrid() {
     text('.noteish-cents', centsText);
     updateNoteishHtml(card.querySelector('.noteish-meta'), `
         RANGE ${rangeText}<br>
-        ${channel.snes ? `SRCN ${channel.sourceNumber??'—'} / BRR ${channel.sampleId??'—'} · PITCH ${channel.pitch??0}<br>${channel.referenceKind??'provisional'} reference${Number.isFinite(channel.referenceHz)?` · ${channel.referenceHz.toFixed(2)} Hz at PITCH 4096`:''}${channel.pitchModulation?' · before pitch modulation':''}${channel.inferred?' · inferred initial note':''}<br>Key requests; audible envelope/release and echo are not transcribed.` : channel.opm ? `KC ${channel.kc} / KF ${channel.kf}<br>Base pitch; LFO/DT/MUL and audible release are not reconstructed.` : channel.opll ? `FNUM ${channel.fnum} / BLOCK ${channel.block}<br>Instrument ${channel.instrument === 0 ? "Custom" : channel.instrument} / Volume ${channel.volume}${channel.isRhythmChannel ? "<br>Repurposed for rhythm; base pitch not shown." : ""}` : channel.tone ? `PERIOD ${channel.period}<br>Envelope ${channel.envelope ? "on (estimated)" : "off"} / Noise ${channel.noise ? "mixed" : "off"}` : channel.apu ? `${channel.apuType} · FREQ ${channel.freq}<br>${channel.wonderswan ? "Wavetable base pitch only; Voice PCM, sweep and noise intervals have no note. Waveform harmonics are not inferred." : channel.huc6280 ? "Base pitch only; PCM/DDA, noise and LFO intervals have no note." : (currentChipKind === "msx" || isOpl(currentChipKind) || ["ymf262","ymf278b"].includes(currentChipKind)) ? "Base pitch only; rhythm, timbre, modulation and release omitted." : "Length counter and channel 1 sweep are time-based and not reconstructed."}` : `BLOCK ${channel.block}<br>
+        ${channel.snes ? `SRCN ${channel.sourceNumber??'—'} / BRR ${channel.sampleId??'—'} · PITCH ${channel.pitch??0}<br>${channel.referenceKind??'provisional'} reference${Number.isFinite(channel.referenceHz)?` · ${channel.referenceHz.toFixed(2)} Hz at PITCH 4096`:''}${channel.pitchModulation?' · before pitch modulation':''}${channel.inferred?' · inferred initial note':''}<br>Key requests; audible envelope/release and echo are not transcribed.` : channel.opm ? `KC ${channel.kc} / KF ${channel.kf}<br>Base pitch; LFO/DT/MUL and audible release are not reconstructed.` : channel.opll ? `FNUM ${channel.fnum} / BLOCK ${channel.block}<br>Instrument ${channel.instrument === 0 ? "Custom" : channel.instrument} / Volume ${channel.volume}${channel.isRhythmChannel ? "<br>Repurposed for rhythm; base pitch not shown." : ""}` : channel.tone ? `PERIOD ${channel.period}<br>Envelope ${channel.envelope ? "on (estimated)" : "off"} / Noise ${channel.noise ? "mixed" : "off"}` : channel.apu ? `${channel.apuType} · FREQ ${channel.freq}<br>${channel.wonderswan ? "Wavetable base pitch only; CH3 follows sweep pitch. Voice PCM and noise intervals have no note. Waveform harmonics are not inferred." : channel.huc6280 ? "Base pitch only; PCM/DDA, noise and LFO intervals have no note." : (currentChipKind === "msx" || isOpl(currentChipKind) || ["ymf262","ymf278b"].includes(currentChipKind)) ? "Base pitch only; rhythm, timbre, modulation and release omitted." : currentChipKind==="gameboy" ? "Length expiry or CH1 sweep cutoff ends the note. CH1 pitch follows the sweep." : "Pulse length expiry ends the note. Triangle notes follow the length and linear counters."}` : `BLOCK ${channel.block}<br>
         FNUM ${channel.fnum}<br>
         ALG ${channel.algorithm} / FB ${channel.feedback}`}
     `);
@@ -3082,23 +3103,29 @@ async function ensurePlaybackReady(vgm) {
         engine[method]=(p,r,v)=>{write(p,r,v);if(p===0||p===1){applyOpl3Write(apuNoteMonitor,r,v,p);updateApuNoteMonitor();}};
         engine.reset=()=>{reset();resetApuNoteChannels();};
       }
-      if (chip === 'wonderswan') {
-        const write=engine.writeWonderSwan.bind(engine), reset=engine.reset.bind(engine);
-        engine.writeWonderSwan=(r,v)=>{write(r,v);if(applyWonderSwanWrite(apuNoteMonitor,r,v))updateApuNoteMonitor();};
-        engine.reset=()=>{reset();resetApuNoteChannels();};
-      }
       if (chip === 'huc6280') {
         const write=engine.writeHuc6280.bind(engine), reset=engine.reset.bind(engine);
         // Stream writes call this method too, including select/restore writes.
         engine.writeHuc6280=(r,v)=>{write(r,v);if(applyHuc6280Write(apuNoteMonitor,r,v))updateApuNoteMonitor();};
         engine.reset=()=>{reset();resetApuNoteChannels();};
       }
-      if (chip === 'nes') {
-        const write=engine.writeNesApu.bind(engine), reset=engine.reset.bind(engine);
-        engine.writeNesApu=(r,v)=>{write(r,v);if(applyNesWrite(apuNoteMonitor,r,v))updateApuNoteMonitor();};
-        engine.reset=()=>{reset();resetApuNoteChannels();};
+      if (chip === 'gameboy' || chip === 'nes') {
+        const advanceNotes = chip === 'nes' ? advanceNesNotes : advanceGameboyNotes;
+        const advanceToPlayer = () => {
+          const end = player?.processedWaitSamples ?? 0;
+          const start = apuNoteMonitor.lengthPosition ?? 0;
+          if (end > start) advanceNotes(apuNoteMonitor,end-start,
+            (_ch,offset)=>updateApuNoteMonitor((start+offset)/44.1));
+          apuNoteMonitor.lengthPosition=end;
+        };
+        const process = engine.processFrames.bind(engine);
+        engine.processFrames = frames => {advanceToPlayer();return process(frames);};
+        if(chip==='nes'){
+          const write=engine.writeNesApu.bind(engine), reset=engine.reset.bind(engine);
+          engine.writeNesApu=(r,v)=>{advanceToPlayer();write(r,v);if(applyNesWrite(apuNoteMonitor,r,v))updateApuNoteMonitor();};
+          engine.reset=()=>{reset();resetApuNoteChannels();};
+        }else observeDmg(engine,() => {advanceToPlayer();return apuNoteMonitor;},updateApuNoteMonitor,resetApuNoteChannels);
       }
-      if (chip === 'gameboy') observeDmg(engine,() => apuNoteMonitor,updateApuNoteMonitor,resetApuNoteChannels);
       observePsgPlaybackEngine();
     } else if (currentChipKind === "ym2151") {
       observeOpmEngine(engine, opmMonitor, requestChannelMonitorRender);
@@ -3214,6 +3241,7 @@ async function ensurePlaybackReady(vgm) {
         if (state.opm) { opmMonitor.loadState(state.opm);opmNoteTracker.loadState(state.opmTracker);opmNoteChannels=state.opmNoteChannels; }
         if (state.apuNoteMonitor) {
           apuNoteMonitor=state.apuNoteMonitor;apuNoteChannels=state.apuNoteChannels;
+          if(apuNoteMonitor.lengths)DmgLengths.restore(apuNoteMonitor.lengths);
           // structuredClone preserves FDS data but not its class methods.
           if (apuNoteMonitor.fds) apuNoteMonitor.fds=Object.assign(createNesMonitor(true).fds,apuNoteMonitor.fds);
           requestNoteishRender();
@@ -3390,7 +3418,7 @@ function updatePlaybackButtons(state = {}) {
 
 function chipSupportMessage(currentChipKind, noteishHeader, mixedPlaybackParts) {
   if (currentChipKind === 'pokey') return 'POKEY: one or two independent chips, four physical outputs each. SoundChip shows written AUDF/AUDC/AUDCTL/SKCTL state and nominal plain-square pitch. Noise, volume-only DAC, joined helpers, high-pass and two-tone modes are labelled without inferred notes. Physical channel mute preserves timer/filter dependencies. Normal seeking and WAV export are available; no seek checkpoints, Song, Sheet Music, MIDI/MML or FM instrument exports.';
-  let message = currentChipKind === 'wonderswan' ? 'WonderSwan Note-ish: four-channel wavetable base pitches, Live / Song, Sheet Music, MIDI / MusicXML / LilyPond and WAV. CH2 Voice PCM, CH3 sweep and CH4 noise intervals are omitted from notes. Waveform harmonics and RAM rewriting are not inferred. Sample Explorer exports Wave RAM and timed Voice PCM as JSON / WAV. Instrument editing is unavailable; normal seeking only. Hyper Voice / DMA and dual-chip / variant files are unsupported.' : currentChipKind === 'msx' ? 'MSX AY / OPLL / Y8950 / SCC / SCC+ / OPM / OPP: Live and Song Note-ish, Sheet Music, MIDI / MusicXML / LilyPond use base pitches. ADPCM, noise, partial OPM keys, CSM, timbre and modulation are omitted. SCC waveform harmonics and rewriting are not transcribed. More than 15 channels require multi-port MIDI playback.' : currentChipKind === 'ymf278b' ? 'YMF278B FM Note-ish: 18-channel 2op/4op base pitches; pairs use the leading CH. PCM voices, rhythm, timbre, modulation and release are omitted. FM Sheet Music / MIDI / MusicXML / LilyPond export available. PCM Sample Explorer provides key-on snapshots, waveform, raw preview and WAV; load Wave ROM when required.' : currentChipKind === 'huc6280' ? 'HuC6280 Note-ish: 6-channel wavetable base pitches. PCM/DDA, noise and LFO CH1/CH2 intervals are omitted from notes. MIDI / MusicXML / LilyPond and WAV export available. Original timbres and PCM pitch are not reconstructed; instrument editing: Support coming soon.' : isOpl(currentChipKind) ? 'OPL / OPL2 / Y8950: 9-channel base-pitch Note-ish, MIDI, MusicXML and LilyPond. Rhythm CH7–9, CSM and Y8950 ADPCM are omitted. SoundChip includes a register-state JSON snapshot export; no TFI/VGI conversion or instrument editing.' : currentChipKind === 'ymf262' ? 'YMF262 Note-ish / Sheet Music / MIDI / MusicXML / LilyPond: 2op and 4op base pitches; pairs use the leading CH. Rhythm, timbre, modulation and release are omitted. MIDI playback requires multi-port support.' : currentChipKind === 'ym2151' ? 'YM2151 register monitor available. Base-pitch Note-ish available; noise/partial keys/CSM are omitted. MIDI base-pitch export available. OPM snapshots are available in the Export group. MXDRV MML / MDX file export available. Instrument editing: Support coming soon.' : currentChipKind === 'ay8910' ? 'AY / YM2149 register monitor and base-pitch Note-ish available; noise/envelope shape are omitted. MIDI and LilyPond/Music Sheet base-pitch export available. Instrument editing and MML export: Support coming soon.' : currentChipKind === 'ym2413' ? 'YM2413 register monitor and base-pitch Note-ish available: FNUM/BLOCK base pitch, instrument number, volume and rhythm mode state; rhythm channels other than Bass Drum have no single pitch. MIDI and LilyPond/Music Sheet base-pitch export available. Instrument editing and MML export: Support coming soon.' : ['gameboy','nes','ymf278b','ymf262'].includes(currentChipKind) ? (currentChipKind==='nes'?'NES APU / FDS: pulse, triangle and optional FDS base-pitch notes, MIDI and Music Sheet. FDS modulation and envelope timing are not transcribed. Noise/DMC are omitted from scores; time-based modulation is approximate.': 'Game Boy DMG base-pitch Note-ish available for CH1/CH2 (square) and CH3 (wave); CH4 (noise) has no pitch, and length counter/CH1 sweep are not reconstructed. MIDI and LilyPond/Music Sheet base-pitch export available. SoundChip shows all four channels. Instrument lists written pulse, wave and noise settings per APU. Dual DMG playback and independent instrument analysis are available.') : ['okim6258','segapcm'].includes(currentChipKind) ? `${currentChipKind.toUpperCase()} analysis and instrument editing: Support coming soon.` : '';
+  let message = currentChipKind === 'wonderswan' ? 'WonderSwan Note-ish: four-channel wavetable base pitches, Live / Song, Sheet Music, MIDI / MusicXML / LilyPond and WAV. CH3 sweep steps are included as MIDI pitch bends. CH2 Voice PCM and CH4 noise intervals are omitted from notes. Waveform harmonics and RAM rewriting are not inferred. Sample Explorer exports Wave RAM and timed Voice PCM as JSON / WAV. Instrument editing is unavailable; normal seeking only. Hyper Voice / DMA and dual-chip / variant files are unsupported.' : currentChipKind === 'msx' ? 'MSX AY / OPLL / Y8950 / SCC / SCC+ / OPM / OPP: Live and Song Note-ish, Sheet Music, MIDI / MusicXML / LilyPond use base pitches. ADPCM, noise, partial OPM keys, CSM, timbre and modulation are omitted. SCC waveform harmonics and rewriting are not transcribed. More than 15 channels require multi-port MIDI playback.' : currentChipKind === 'ymf278b' ? 'YMF278B FM Note-ish: 18-channel 2op/4op base pitches; pairs use the leading CH. PCM voices, rhythm, timbre, modulation and release are omitted. FM Sheet Music / MIDI / MusicXML / LilyPond export available. PCM Sample Explorer provides key-on snapshots, waveform, raw preview and WAV; load Wave ROM when required.' : currentChipKind === 'huc6280' ? 'HuC6280 Note-ish: 6-channel wavetable base pitches. PCM/DDA, noise and LFO CH1/CH2 intervals are omitted from notes. MIDI / MusicXML / LilyPond and WAV export available. Original timbres and PCM pitch are not reconstructed; instrument editing: Support coming soon.' : isOpl(currentChipKind) ? 'OPL / OPL2 / Y8950: 9-channel base-pitch Note-ish, MIDI, MusicXML and LilyPond. Rhythm CH7–9, CSM and Y8950 ADPCM are omitted. SoundChip includes a register-state JSON snapshot export; no TFI/VGI conversion or instrument editing.' : currentChipKind === 'ymf262' ? 'YMF262 Note-ish / Sheet Music / MIDI / MusicXML / LilyPond: 2op and 4op base pitches; pairs use the leading CH. Rhythm, timbre, modulation and release are omitted. MIDI playback requires multi-port support.' : currentChipKind === 'ym2151' ? 'YM2151 register monitor available. Base-pitch Note-ish available; noise/partial keys/CSM are omitted. MIDI base-pitch export available. OPM snapshots are available in the Export group. MXDRV MML / MDX file export available. Instrument editing: Support coming soon.' : currentChipKind === 'ay8910' ? 'AY / YM2149 register monitor and base-pitch Note-ish available; noise/envelope shape are omitted. MIDI and LilyPond/Music Sheet base-pitch export available. Instrument editing and MML export: Support coming soon.' : currentChipKind === 'ym2413' ? 'YM2413 register monitor and base-pitch Note-ish available: FNUM/BLOCK base pitch, instrument number, volume and rhythm mode state; rhythm channels other than Bass Drum have no single pitch. MIDI and LilyPond/Music Sheet base-pitch export available. Instrument editing and MML export: Support coming soon.' : ['gameboy','nes','ymf278b','ymf262'].includes(currentChipKind) ? (currentChipKind==='nes'?'NES APU / FDS: pulse, triangle and optional FDS base-pitch notes, MIDI and Music Sheet. FDS modulation and envelope timing are not transcribed. Noise/DMC are omitted from scores; time-based modulation is approximate.': 'Game Boy DMG base-pitch Note-ish available for CH1/CH2 (square) and CH3 (wave); CH4 (noise) has no pitch, and note durations include length-counter expiry and CH1 sweep cutoff. CH1 sweep steps are exported as pitch bends. MIDI and LilyPond/Music Sheet base-pitch export available. SoundChip shows all four channels. Instrument lists written pulse, wave and noise settings per APU. Dual DMG playback and independent instrument analysis are available.') : ['okim6258','segapcm'].includes(currentChipKind) ? `${currentChipKind.toUpperCase()} analysis and instrument editing: Support coming soon.` : '';
   if(currentChipKind==='mixed')message='Multi-chip playback: '+mixedPlaybackParts.map(p=>p.chips.join(' + ')).join(' + ')+'. Source mute and WAV export are available. Per-chip Instrument tabs are available for supported chips. Combined scores and seek checkpoints are unavailable.';
   if (noteishHeader.okim6295Clock) message += ' MSM6295: four-voice sample monitor, banked ROM waveforms and paused sample audition.';
   if (currentChipKind!=='mixed' && noteishHeader.okim6258Clock) message += ' OKIM6258 Sample Explorer: timed ADPCM captures, JSON and stereo preview / WAV (up to 10 s); preview restarts divider phase.';
@@ -3485,7 +3513,7 @@ function updateChipSupport() {
     }
     if (['wonderswan','huc6280','gameboy','nes'].includes(currentChipKind) && button === exportMidiButton) {
       button.disabled = !currentBuffer || !midiExportAvailable;
-      button.title = currentChipKind === 'wonderswan' ? 'Export four-channel wavetable base pitches; CH2 Voice PCM, CH3 sweep and CH4 noise intervals are omitted.' : currentChipKind === 'huc6280' ? 'Export six-channel wavetable base pitches; PCM/DDA, noise and LFO intervals are omitted.' : 'Export base-pitch CH1/CH2 (square) and CH3 (wave) notes; CH4 noise, length counter and channel 1 sweep are not reproduced.';
+      button.title = currentChipKind === 'wonderswan' ? 'Export four-channel wavetable base pitches; CH3 sweep steps are included as MIDI pitch bends. CH2 Voice PCM and CH4 noise intervals are omitted.' : currentChipKind === 'huc6280' ? 'Export six-channel wavetable base pitches; PCM/DDA, noise and LFO intervals are omitted.' : 'Export base-pitch CH1/CH2 (square) and CH3 (wave) notes; note durations include length-counter expiry and CH1 sweep cutoff. CH1 sweep steps are exported as pitch bends. CH4 noise is omitted.';
       continue;
     }
     if (playbackOnly) button.disabled = true;
@@ -3917,6 +3945,7 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
   setPlaybackError();
   clearPlaybackWarnings();
   currentBuffer = null;
+  wonderSwanNoteCursor=null;
   playButton.disabled = true;
   seekSelection = null;
   seekDragging = false;
@@ -3949,6 +3978,7 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
     else await new Promise(resolve => setTimeout(resolve, 0));
   }
   currentBuffer = null;
+  wonderSwanNoteCursor=null;
   exportMmlButton.disabled = true;
   exportMidiButton.disabled = true;
   document.getElementById("exportMusicSheetButton").disabled = true;
@@ -4185,9 +4215,9 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
   }
   if (["msx","y8950","wonderswan","huc6280","gameboy","nes","ymf278b","ymf262","ym3526","ym3812"].includes(currentChipKind)) resetApuNoteChannels();
   currentHasPcm = Boolean(vgm.header.rf5c164Clock);
-  if (['gameboy','qsound'].includes(currentChipKind)) renderMonitorToggles();
   currentPcmClock = vgm.header.rf5c164Clock & 0x3fffffff;
   channelMonitor = createChannelMonitorState();
+  if (['gameboy','qsound','ym2151'].includes(currentChipKind)) renderMonitorToggles();
   monitorFrequencyHigh = [0, 0];
   resetPsgMonitor();
   renderChannelMonitor();
@@ -4215,8 +4245,16 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
     renderPlaybackWarnings();
   }
   currentBuffer = buffer;
+  wonderSwanNoteCursor=null;
   if (!["qsound", "pokey", "mixed", "okim6295", "okim6258", "segapcm"].includes(currentChipKind)) songTimeline.load(buffer);
   playbackSeek.max = String(Math.max(0, vgm.header.totalSamples));
+  if(currentChipKind==='wonderswan'){
+    wonderSwanNoteCursor=createWonderSwanNoteCursor(buffer,(state,time,rewound)=>{
+      apuNoteMonitor=state;
+      if(rewound)apuNoteChannels=[];
+      updateApuNoteMonitor(time/44.1);
+    });
+  }
   renderSeekPosition(0);
   midiExportAvailable = !['pokey','mixed'].includes(currentChipKind) && Boolean(midiChipKind(vgm.header) || ((vgm.header.ym2151Clock & 0x3fffffff) && !(vgm.header.ym2151Clock & 0x40000000)));
   if ((isOpl(currentChipKind) || ['wonderswan','ymf262','ymf278b'].includes(currentChipKind)) && (vgm.header[`${currentChipKind}Clock`]&0xc0000000)) midiExportAvailable = false;
@@ -4607,7 +4645,7 @@ playbackSeek.addEventListener("change", async () => {
   timelineSelectionPending = true;
   songTimeline.cursor(sample, false);
   if (wasPlaying) await playCurrentVgm(sample);
-  else if (player?.isPaused() && ((currentChipKind === 'mixed' && (dualFm.length || dualDmg.length || dualPsg.length)) || ['ym2203', 'ym2608', 'ym2610', 'ym2151', 'gameboy'].includes(currentChipKind) ||
+  else if (player?.isPaused() && ((currentChipKind === 'mixed' && (dualFm.length || dualDmg.length || dualPsg.length)) || ['ym2203', 'ym2608', 'ym2610', 'ym2151', 'gameboy', 'nes'].includes(currentChipKind) ||
            (currentChipKind === 'ym2612' && currentHasPcm) ||
            ((noteishHeader.psgClock & 0x3fffffff) && ['ym2612', 'ym2151'].includes(currentChipKind)))) {
     // The suspended output stream still contains audio from the old position.
@@ -4931,6 +4969,28 @@ function configureChipMonitorTabs(vgm) {
     return tab;
   }
   const add = (label, ...monitors) => addMonitorTab(chipMonitorTabs, chipMonitorPanels, 'chipMonitor', label, ...monitors);
+  for (const monitor of cursorMonitors) monitor.dispose?.();
+  cursorMonitors = [];
+  if(currentChipKind==='gameboy' || dualDmg.length){
+    const chipIndex=()=>inspectedDmg??0;
+    cursorMonitors.push(mountDmgSweep(document.getElementById('gameboySweepHistory'),currentBuffer,chipIndex));
+    cursorMonitors.push(mountDmgLengths(document.getElementById('gameboyChannels'),currentBuffer,chipIndex));
+  }
+  function dmgHistory(chipIndex=0) {
+    const root=document.createElement('section');
+    cursorMonitors.push(mountDmgEnvelopeHistory(root,currentBuffer,chipIndex));
+    return root;
+  }
+  function psgHistory(chipIndex=0) {
+    const root=document.createElement('section');
+    cursorMonitors.push(mountPsgVolumeHistory(root,currentBuffer,chipIndex));
+    return root;
+  }
+  function ssgEnvelope(chip,chipIndex=0) {
+    const root=document.createElement('section');
+    cursorMonitors.push(mountAyEnvelope(root,currentBuffer,buffer=>createOpnEnvelopeCursor(buffer,chip,chipIndex)));
+    return root;
+  }
   const kind = currentChipKind;
   const has = key => Boolean(noteishHeader[key+'Clock'] & 0x3fffffff);
   if (['ym2203','ym2608','ym2610'].includes(kind)) {
@@ -4944,7 +5004,7 @@ function configureChipMonitorTabs(vgm) {
     const panels = document.createElement('div');
     add(label, sections, panels);
     const fmTab = addMonitorTab(sections, panels, 'opnSection', 'FM', opnMonitorRoot);
-    addMonitorTab(sections, panels, 'opnSection', 'SSG', psg);
+    addMonitorTab(sections, panels, 'opnSection', 'SSG', psg,ssgEnvelope(kind));
     if (kind !== 'ym2203') {
       addMonitorTab(sections, panels, 'opnSection', opna ? 'Rhythm' : 'ADPCM-A', opna ? rhythm : adpcmA);
       addMonitorTab(sections, panels, 'opnSection', 'ADPCM-B', adpcmB);
@@ -4979,7 +5039,7 @@ function configureChipMonitorTabs(vgm) {
       tab = add(fm.label,sections,panels);
       const prefix = 'dualOpn' + index;
       const fmTab = addMonitorTab(sections,panels,prefix,'FM',section);
-      addMonitorTab(sections,panels,prefix,'SSG',ssgPanel);
+      addMonitorTab(sections,panels,prefix,'SSG',ssgPanel,ssgEnvelope(fm.part.kind,fm.part.chipIndex));
       addMonitorTab(sections,panels,prefix,fm.part.kind === 'ym2608' ? 'Rhythm' : 'ADPCM-A',samplePanel);
       addMonitorTab(sections,panels,prefix,'ADPCM-B',deltaPanel);
       const delta = document.createElement('button');
@@ -5010,7 +5070,7 @@ function configureChipMonitorTabs(vgm) {
   });
   if (kind === 'mixed') dualPsg.forEach((chip,index) => {
     const panel = document.createElement('div');
-    add(chip.label,panel).addEventListener('click',() => {
+    add(chip.label,panel,psgHistory(chip.part.chipIndex ?? index)).addEventListener('click',() => {
       inspectedDmg = null;
       inspectedPsg = index;
       panel.append(psg);
@@ -5019,7 +5079,7 @@ function configureChipMonitorTabs(vgm) {
   });
   if (kind === 'mixed') dualDmg.forEach((dmg,index) => {
     const panel = document.createElement('div');
-    const tab = add('Game Boy DMG ' + (index+1),panel);
+    const tab = add('Game Boy DMG ' + (index+1),panel,dmgHistory(index));
     tab.addEventListener('click',() => {
       inspectedPsg = null;
       inspectedDmg = index;
@@ -5033,15 +5093,13 @@ function configureChipMonitorTabs(vgm) {
     qsoundMonitor.load(currentBuffer);
     add('QSound',qsoundMonitorRoot);
   }
-  if (kind === 'gameboy') add('Game Boy DMG', gameboy);
+  if (kind === 'gameboy') add('Game Boy DMG', gameboy,dmgHistory());
   if (kind === 'ym2151') add(noteishHeader.ym2151Clock & 0x80000000 ? 'YM2164' : 'YM2151', opmMonitorRoot);
   if (has('okim6295') && !(noteishHeader.okim6295Clock & 0x40000000)) {
     okiMonitor.load(currentBuffer);
     add('MSM6295', okiMonitorRoot);
   }
-  if (['ym2612','ym2151'].includes(kind) && has('psg')) add('Sega PSG', psg);
-  for (const monitor of cursorMonitors) monitor.dispose?.();
-  cursorMonitors = [];
+  if (['ym2612','ym2151'].includes(kind) && has('psg')) add('Sega PSG', psg,psgHistory());
   if (kind === 'ym2612' || dualFm.some(fm => fm.part.kind === 'ym2612')) {
     const panel = voice.querySelector('[data-dac-monitor]');
     cursorMonitors.push(mountYm2612DacMonitor(panel,currentBuffer,()=>dualFm[inspectedFm]?.part.chipIndex ?? 0));
@@ -5121,7 +5179,11 @@ function configureChipMonitorTabs(vgm) {
     cursorMonitors.push(wave);
     add('RF5C164',wave.root,pcm);
   }
-  if (kind === 'ay8910') add(noteishHeader.ay8910Type === 0x10 ? 'YM2149' : 'AY-3-8910', ayMonitorRoot);
+  if (kind === 'ay8910') {
+    const envelope=document.createElement('section');
+    cursorMonitors.push(mountAyEnvelope(envelope,currentBuffer));
+    add(noteishHeader.ay8910Type === 0x10 ? 'YM2149' : 'AY-3-8910', ayMonitorRoot,envelope);
+  }
   if (kind === 'ym2413' || (kind === 'ay8910' && has('ym2413'))) add('YM2413', ym2413MonitorRoot);
   if (isOpl(kind)) add(kind.toUpperCase(), oplMonitorRoot);
   if (['ymf262','ymf278b'].includes(kind) && has(kind) && !(noteishHeader[kind+'Clock'] & 0xc0000000)) {
@@ -5142,7 +5204,10 @@ function configureChipMonitorTabs(vgm) {
   if (kind === 'pokey') {
     const sections = [...pokeyMonitorRoot.querySelectorAll(':scope > section')];
     const notice = pokeyMonitorRoot.querySelector(':scope > p');
-    sections.forEach((section,i) => add(sections.length === 1 ? 'POKEY' : 'POKEY ' + (i+1), section, notice.cloneNode(true)));
+    sections.forEach((section,i) => {
+      cursorMonitors.push(pokeyMonitor.mountDacWaves(section,currentBuffer,i));
+      add(sections.length === 1 ? 'POKEY' : 'POKEY ' + (i+1), section, notice.cloneNode(true));
+    });
   }
   operatorInfoTab.dataset.noMonitor = String(!chipMonitorTabs.childElementCount);
   const selected = [...chipMonitorTabs.children].find(tab => tab.textContent === previous);
