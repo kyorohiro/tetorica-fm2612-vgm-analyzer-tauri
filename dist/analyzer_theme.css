@@ -416,3 +416,24 @@ pre { border: 1px solid var(--line); border-radius: 7px; background: #fffaf1; co
 :is(.segapcm-monitor, .k053260-monitor, .k054539-monitor, .c140-monitor, .c352-monitor, #qsoundMonitor, #spcVoicePanel, #spuVoicePanel, #scspSlotPanel, .ymf278bpcm-monitor, #adpcmAMonitor, #rhythmMonitor) tbody canvas:not([hidden]) { display: block; max-width: 100%; margin: 0 auto; }
 
 #qsoundMonitor tbody canvas { background: #102c43; }
+
+#vsuNotesPanel .tab-button[aria-pressed="true"] {
+  background: var(--red-enamel);
+  color: white;
+}
+
+#vsuNotesPanel [data-chart-area] { position: relative; margin-left: 3em; }
+.vsu-timeline-channels { position: absolute; right: 100%; padding-right: .5em; line-height: 40px; }
+#vsuNotesPanel canvas { display: block; width: 100%; height: 240px; cursor: crosshair; }
+#vsuNotesPanel [data-chart-cursor] { position: absolute; top: 0; height: 240px; border-left: 2px solid var(--accent-dark); pointer-events: none; }
+#vsuNotesPanel input[type=range] { width: 100%; }
+
+.vsu-timeline-channels button { display: block; height: 40px; padding: 0 .25em; font: inherit; line-height: normal; }
+.vsu-timeline-channels button[aria-pressed="true"] { background: var(--red-enamel); color: white; }
+#vsuNotesPanel [data-selected-row] { position: absolute; left: 0; right: 0; height: 40px; box-sizing: border-box; border: 2px solid var(--accent-dark); pointer-events: none; }
+
+#vsuInstrumentPanel table { border-collapse: collapse; width: 100%; }
+#vsuInstrumentPanel :is(th, td) { text-align: left; padding: .3em; border-bottom: 1px solid var(--line); }
+#vsuInstrumentPanel canvas { width: min(128px, 100%); vertical-align: middle; }
+#vsuInstrumentPanel tbody tr { cursor: pointer; }
+#vsuInstrumentPanel tbody tr:is(:hover, :focus-within) { background: #f5ede2; }

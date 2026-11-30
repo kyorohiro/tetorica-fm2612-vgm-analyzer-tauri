@@ -18,7 +18,8 @@ import {mountRf5cWaveMonitor} from './rf5c68_monitor.js';
 import {mountOkiInstruments} from './oki6295_instruments.js';
 import {mountQSoundInstruments} from './qsound_instruments.js';
 import {mountScspSlotView,mountSpuVoiceView,mountSidVoiceView} from './scsp_slot_view.js';
-import {mountVsuVoiceView} from './vsu_voice_view.js';
+import {mountVsuInstruments} from './vsu_instruments.js';
+import {mountVsuNotes, mountVsuVoiceView} from './vsu_voice_view.js';
 import {mountNesVoiceView} from './nes_voice_view.js';
 import {mountQSoundMonitor} from './qsound_monitor.js';
 import {mountOki6295Monitor} from './oki6295_monitor.js';
@@ -150,6 +151,8 @@ function setLoadProgress(owner, message = '') {
   indicator.hidden = !message;
 }
 function clearSong() {
+  vsuMidiJob?.abort();
+  vsuLilyJob?.abort();
   setLoadProgress('song');
   const previous = songPlayer;
   songPlayer = null;
@@ -161,6 +164,9 @@ function clearSong() {
   sidVoiceView.reset();
   vsuVoicePanel.hidden = true;
   vsuVoiceView.show(null);
+  vsuNotes.show(null);
+  vsuInstruments.show(null);
+  vsuInstruments.setExportTrack(null);
   previous?.dispose();
   if (previous) renderMonitorToggles();
   clearInterval(songClock);
@@ -171,6 +177,7 @@ function clearSong() {
 function refreshSong() {
   if (!songPlayer) return;
   const state = songPlayer.read();
+  if (songPlayer.timelinePlan) vsuNotes.position(state.positionSeconds);
   if (!spuVoicePanel.hidden && !document.hidden) spuVoiceView.update(state.liveState);
   if (songPlayer.chip === 'SCSP') {
     if (!scspSlotPanel.hidden && !document.hidden) scspSlotView.update(state.slotRegisters,state.keyOnMask,state.slotWaves);
@@ -333,6 +340,8 @@ const notesDialogCloseButton = document.getElementById("notesDialogCloseButton")
 
 let currentBuffer = null;
 let spcScoreSource = null, spcScore = null, midiPreparedSource = null;
+let vsuMidiJob = null, vsuLilyJob = null;
+function notationSource() {return songPlayer?.timelinePlan ?? scoreExportSource();}
 function scoreExportSource() {return spcView.active ? spcScore : currentBuffer;}
 function scoreExportBuffer() {return spcView.active ? spcScoreSource : currentBuffer;}
 function scoreExportAvailable() {
@@ -376,6 +385,14 @@ function syncScspWaveforms() {
 document.addEventListener('visibilitychange',syncScspWaveforms);
 const vsuVoicePanel = document.getElementById('vsuVoicePanel');
 const vsuVoiceView = mountVsuVoiceView(vsuVoicePanel);
+function inspectVsuChannel(channel) {
+  setOutputTab('operator-info');
+  vsuVoiceView.select(channel);
+  operatorInfoTab.focus();
+}
+const vsuNotes = mountVsuNotes(document.getElementById('vsuNotesPanel'), noteNameFromMidiFloat, inspectVsuChannel);
+const vsuInstruments = mountVsuInstruments(document.getElementById('vsuInstrumentPanel'), inspectVsuChannel,
+  document.getElementById('exportVsuPresets'), document.getElementById('vsuPresetExportStatus'));
 const spcPanel = document.getElementById('spcInfoPanel');
 const spcView = mountSpcAnalyzer({
   root:spcPanel, voiceRoot:document.getElementById('spcVoicePanel'),
@@ -3347,11 +3364,11 @@ function stopActiveStream() {
 function updatePlaybackButtons(state = {}) {
   const exportTab = document.getElementById('exportTab');
   exportTab.disabled = !(currentBuffer || songPlayer?.exportWav || spcView.active);
-  const scoreSource=scoreExportSource();
+  const scoreSource=notationSource();
   musicSheet?.updateTrack();
-  if(midiPreparedSource&&midiPreparedSource!==scoreSource){midiPreparedSource=null;if(midiExportDialog.open)midiExportDialog.close();}
+  if(midiPreparedSource&&midiPreparedSource!==notationSource()){midiPreparedSource=null;if(midiExportDialog.open)midiExportDialog.close();}
   if(lilyPondSource&&lilyPondSource!==scoreSource){lilyPondSource=null;lilyPondPrepared=null;if(lilyPondExportDialog.open)lilyPondExportDialog.close();}
-  for(const button of document.querySelectorAll('[data-score-groups]'))button.disabled=spcView.active&&!spcScore;
+  for(const button of document.querySelectorAll('[data-score-groups]'))button.disabled=!!songPlayer?.timelinePlan || (spcView.active&&!spcScore);
   if (spcView.active) {
     const info = spcView.state;
     playButton.disabled = info.playing || info.busy;
@@ -3383,7 +3400,7 @@ function updatePlaybackButtons(state = {}) {
   playbackSeek.disabled = !hasBuffer || Number(playbackSeek.max) <= 0 || Boolean(timelineSeekController);
   updateSeekPosition();
   exportMmlButton.disabled = !hasBuffer || (!opmExport && (currentChipKind==='mixed' || !(currentChipKind === "ay8910" || currentChipKind === "ym2413" || ["ym2612", "ym2203", "ym2608", "ym2610"].includes(midiChipKind(noteishHeader)))));
-  exportMidiButton.disabled = !hasBuffer || !midiExportAvailable;
+  exportMidiButton.disabled = songPlayer?.timelinePlan ? !!vsuMidiJob : !hasBuffer || !midiExportAvailable;
   exportMidiButton.title='Base-pitch notes with Pitch Bend and original timing; original timbres are not reproduced.';
   exportLilyPondButton.title='Editable reference transcription: semitone pitches, 1/16 grid, assumed 4/4.';
   const playing = Boolean(state.playing);
@@ -3408,10 +3425,14 @@ function updatePlaybackButtons(state = {}) {
       tab.title = '';
     }
     operatorInfoTab.disabled = !hasConsoleSoundChipView();
+    noteishTab.disabled = !songPlayer?.watchNotes;
+    tfiInfoTab.disabled = !songPlayer?.timelinePlan;
     sampleTab.textContent = 'Sample Explorer';
-    for (const button of [exportAllTfiButton, exportAllVgiButton, exportLilyPondButton,
-      document.getElementById('showSheetMusicButton'), document.getElementById('exportMusicSheetButton')]) button.disabled = true;
-    if (!(hasConsoleSoundChipView() && operatorInfoTab.ariaSelected === 'true') && !isLibraryOrSettingTab() && parsedOutputTab.ariaSelected !== 'true' && (exportTab.disabled || exportTab.ariaSelected !== 'true')) setOutputTab('parsed-output');
+    for (const button of [exportAllTfiButton, exportAllVgiButton]) button.disabled = true;
+    exportLilyPondButton.disabled = !songPlayer?.timelinePlan || !!vsuLilyJob;
+    sheetMusicTab.disabled = !songPlayer?.timelinePlan;
+    for (const id of ['showSheetMusicButton','exportMusicSheetButton']) document.getElementById(id).disabled = sheetMusicTab.disabled;
+    if (!(songPlayer?.timelinePlan && (tfiInfoTab.ariaSelected === 'true' || sheetMusicTab.ariaSelected === 'true')) && !(songPlayer?.watchNotes && noteishTab.ariaSelected === 'true') && !(hasConsoleSoundChipView() && operatorInfoTab.ariaSelected === 'true') && !isLibraryOrSettingTab() && parsedOutputTab.ariaSelected !== 'true' && (exportTab.disabled || exportTab.ariaSelected !== 'true')) setOutputTab('parsed-output');
   }
   if (songPlayer) refreshSong();
 }
@@ -4473,6 +4494,7 @@ async function prepareConsoleTrack(song) {
     onEnded:() => {if (songPlayer === track) void advancePlaylist();},
   });
   songPlayer = track;
+  vsuInstruments.setExportTrack(track.timelinePlan ? track : null, song.path);
   currentChipKind = track.chip.toLowerCase();
   loopCheckbox.disabled = true;
   detectedChipsOutput.hidden = false;
@@ -5332,7 +5354,7 @@ function setOutputTab(tabName) {
     if (exportTab.disabled) tabName = 'parsed-output';
   } else if (tabName !== 'playlist' && tabName !== 'setting') {
     if (spcView.active && !['operator-info', 'parsed-output', 'samples', 'noteish', 'sheet-music'].includes(tabName)) tabName = 'parsed-output';
-    if (!currentBuffer && !spcView.active && !(hasConsoleSoundChipView() && tabName === 'operator-info')) tabName = 'parsed-output';
+    if (!currentBuffer && !spcView.active && !(songPlayer?.timelinePlan && ['tfi-info','sheet-music'].includes(tabName)) && !(songPlayer?.watchNotes && tabName === 'noteish') && !(hasConsoleSoundChipView() && tabName === 'operator-info')) tabName = 'parsed-output';
     if (currentChipKind === 'pokey' && !['operator-info', 'parsed-output'].includes(tabName)) tabName = 'operator-info';
     if (!(['mixed','ymf262','ymf278b','okim6258','okim6295','qsound','msx','segapcm','huc6280','wonderswan'].includes(currentChipKind) && tabName === 'operator-info' && operatorInfoTab.dataset?.noMonitor === 'false') && !(tabName === 'tfi-info' && currentBuffer && (tfiInfoTab.dataset?.instrumentKind || currentChipKind === 'gameboy')) && !(sbi && tabName === 'tfi-info' && currentBuffer && !(noteishHeader[currentChipKind+'Clock'] & 0xc0000000)) && !((["ymf278b","wonderswan"].includes(currentChipKind) || (["segapcm", "ym2151", "okim6258"].includes(currentChipKind) && (noteishHeader.segaPcmClock || noteishHeader.okim6258Clock))) && tabName === "samples") && !(tabName === "sheet-music" && currentBuffer && (midiExportAvailable || (currentChipKind === 'ymf262' && !(noteishHeader.ymf262Clock & 0xc0000000)))) && ((["qsound", "mixed", "okim6295", "okim6258", "segapcm"].includes(currentChipKind) && tabName !== "parsed-output") || (["msx","wonderswan","huc6280","gameboy","nes","ymf278b","ymf262"].includes(currentChipKind) && !(['gameboy','nes'].includes(currentChipKind) && tabName === 'operator-info') && !["parsed-output", "noteish"].includes(tabName)) || (currentChipKind === "ay8910" && !["operator-info", "parsed-output", "noteish"].includes(tabName)) || ((currentChipKind === "ym2413" || isOpl(currentChipKind)) && !["operator-info", "parsed-output", "noteish"].includes(tabName)) || (currentChipKind === "ym2151" && !["operator-info", "parsed-output", "noteish", "tfi-info"].includes(tabName)))) {
       setStatus('Analysis and instrument editing: Support coming soon.');
@@ -5355,7 +5377,9 @@ function setOutputTab(tabName) {
   musicSheet?.setVisible(tabName === 'sheet-music');
   sheetMusicTab.setAttribute('aria-selected', String(tabName === 'sheet-music'));
   sheetMusicTab.tabIndex = tabName === 'sheet-music' ? 0 : -1;
-  const instrument = tabName === 'tfi-info';
+  const vsuInstrument = tabName === 'tfi-info' && Boolean(songPlayer?.timelinePlan);
+  vsuInstruments.show(vsuInstrument ? songPlayer : null);
+  const instrument = tabName === 'tfi-info' && !vsuInstrument;
   const kind = tfiInfoTab.dataset?.instrumentKind ?? currentChipKind;
   const gb = kind === 'gameboy';
   const oplInstrument = ['ym3526','ym3812','y8950','ymf262','ymf278b'].includes(kind);
@@ -5367,7 +5391,7 @@ function setOutputTab(tabName) {
   sbiInfo.setVisible(instrument && oplInstrument);
   document.getElementById('instrumentPanel').hidden = !instrument;
   document.getElementById('gameboyInstruments').hidden = !instrument || !gb;
-  tfiInfoTab.setAttribute('aria-controls','instrumentPanel');
+  tfiInfoTab.setAttribute('aria-controls',vsuInstrument ? 'vsuInstrumentPanel' : 'instrumentPanel');
   tfiInfoTab.setAttribute("aria-selected", String(tabName === "tfi-info"));
   tfiInfoTab.tabIndex = tabName === "tfi-info" ? 0 : -1;
   samplePanel.hidden = tabName !== 'samples' || spcView.active;
@@ -5416,15 +5440,18 @@ function setOutputTab(tabName) {
   spcView.setVoiceVisible(spcVoiceVisible);
   if (isOperatorInfo) requestChannelMonitorRender();
   parsedOutputPanel.hidden = tabName !== "parsed-output";
-  noteishPanel.hidden = tabName !== "noteish";
+  const vsuLive = tabName === 'noteish' && Boolean(songPlayer?.watchNotes);
+  vsuNotes.show(vsuLive ? songPlayer : null);
+  noteishTab.setAttribute('aria-controls', vsuLive ? 'vsuNotesPanel' : 'noteishPanel');
+  noteishPanel.hidden = tabName !== "noteish" || vsuLive;
   if(spcView.active){
     const host=document.getElementById(tabName==='sheet-music'?'spcSheetControls':'spcNoteishHome');
     host.append(document.getElementById('spcNoteishControls'));
   }
   document.getElementById('spcSheetControls').hidden=!spcView.active;
   spcNoteish.setVisible(['noteish','sheet-music'].includes(tabName)&&spcView.active);
-  songTimeline.active(tabName === "noteish" && noteishViewMode === "song");
-  if (tabName === "noteish") {
+  songTimeline.active(!noteishPanel.hidden && noteishViewMode === "song");
+  if (!noteishPanel.hidden) {
     requestNoteishRender();
     renderNoteishGrid();
   }
@@ -5550,7 +5577,12 @@ mountScoreGroups({getTrack:()=>({buffer:scoreExportBuffer()}), getAnalysis:buffe
   return currentChipKind === 'wonderswan' ? extractWonderSwanNotes(buffer) : currentChipKind === 'huc6280' ? extractHuc6280Notes(buffer) : exportTempo.getAnalysis(buffer);
 },
   onChange:()=>{if(currentBuffer)songTimeline.load(currentBuffer);setStatus('Groups updated. Regenerate the sheet to apply changes.');},setStatus});
-musicSheet = mountMusicSheet({getTrack: () => ({buffer:scoreExportBuffer(), source:scoreExportSource(),available:scoreExportAvailable(),fileName:lastLoadedFileName}), tempoSettings:exportTempo, setStatus});
+musicSheet = mountMusicSheet({getTrack: () => {
+  const plan = songPlayer?.timelinePlan;
+  if (plan) return {buffer:plan, available:true, fileName:lastLoadedFileName,
+    prepareSheet:signal => prepareVsuSheet(plan, signal)};
+  return {buffer:scoreExportBuffer(), source:scoreExportSource(), available:scoreExportAvailable(), fileName:lastLoadedFileName};
+}, tempoSettings:exportTempo, setStatus});
 
 function downloadMml(format) {
   if (!currentBuffer || !mmlBpmInput.reportValidity()) return;
@@ -5604,6 +5636,14 @@ mmlFormatDialog.querySelector("form").addEventListener("submit", (event) => {
 });
 
 exportMidiButton.addEventListener("click", () => {
+  if (songPlayer?.timelinePlan) {
+    if (vsuMidiJob) return;
+    if (midiPreparedSource !== notationSource()) midiBpmInput.value = '120';
+    midiPreparedSource = notationSource();
+    document.getElementById('midiBpmHelp').textContent = 'VSU CH1–5 with pitch bends. BPM sets the beat grid. CH6 noise is omitted.';
+    midiExportDialog.showModal();
+    return;
+  }
   if (!scoreExportAvailable()) return;
   try {
     midiPreparedSource=scoreExportSource();
@@ -5612,13 +5652,45 @@ exportMidiButton.addEventListener("click", () => {
   } catch (error) { setStatus(`Tempo analysis failed: ${error.message}`); }
 });
 
-midiExportDialog.querySelector("form").addEventListener("submit", (event) => {
+const vsuSheetCache = new WeakMap();
+async function prepareVsuSheet(plan, signal) {
+  if (vsuSheetCache.has(plan)) return vsuSheetCache.get(plan);
+  const analysis = await analyzeVsuInWorker(plan, {sheet:true}, signal);
+  if (!signal.aborted) vsuSheetCache.set(plan, analysis);
+  return analysis;
+}
+
+function analyzeVsuInWorker(plan, request, signal) {
+  const worker = new Worker(new URL('./vsu_song_worker.js', import.meta.url), {type:'module'});
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, {once:true});
+    worker.onerror = event => reject(new Error(event.message || 'VSU analysis worker failed.'));
+    worker.onmessage = ({data}) => {
+      if (data.error) reject(new Error(data.error));
+      else if (data.result) resolve(data.result);
+      else if (request.midi) setLoadProgress('vsu-midi', 'Preparing VSU MIDI… ' + Math.floor(data.progress * 100) + '%');
+    };
+    worker.postMessage({plan, ...request});
+  }).finally(() => worker.terminate());
+}
+
+midiExportDialog.querySelector("form").addEventListener("submit", async (event) => {
   if (event.submitter?.value !== "export") return;
-  if (!scoreExportAvailable() || !midiBpmInput.reportValidity()) {event.preventDefault();return;}
+  const vsu = songPlayer?.timelinePlan;
+  if ((!vsu && !scoreExportAvailable()) || vsuMidiJob || !midiBpmInput.reportValidity()) {event.preventDefault();return;}
+  let job;
   try {
-    if(!midiPreparedSource||midiPreparedSource!==scoreExportSource())throw new Error('Reopen MIDI export for the current analysis');
+    if(!midiPreparedSource||midiPreparedSource!==notationSource())throw new Error('Reopen MIDI export for the current analysis');
     const options={bpm:Number(midiBpmInput.value),fileName:lastLoadedFileName};
-    const result = spcView.active ? exportNoteAnalysisMidi(midiPreparedSource,options) : exportAnalysisMidi(currentBuffer,options);
+    if (vsu) {
+      vsuMidiJob = job = new AbortController();
+      exportMidiButton.disabled = true;
+      setLoadProgress('vsu-midi', 'Preparing VSU MIDI…');
+    }
+    const result = vsu ? await analyzeVsuInWorker(vsu, {midi:options}, job.signal) :
+      spcView.active ? exportNoteAnalysisMidi(midiPreparedSource,options) : exportAnalysisMidi(currentBuffer,options);
+    if (job?.signal.aborted) return;
     const url = URL.createObjectURL(new Blob([result.bytes], { type: "audio/midi" }));
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -5626,7 +5698,15 @@ midiExportDialog.querySelector("form").addEventListener("submit", (event) => {
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus(`Exported MIDI: ${result.noteCount} notes, ${result.bendCount} pitch bends, ${result.skippedNotes} omitted intervals. ${result.chipName} base-pitch notes; no grid quantization. ${spcView.active?'Analyzed SPC interval only; original BRR timbres and audible release are not reproduced.':'Noise, PCM and original timbres are omitted.'} Details are in MIDI text events.`);
-  } catch (error) { setStatus(`MIDI export failed: ${error.message}`); }
+  } catch (error) {
+    if (!job?.signal.aborted) setStatus(`MIDI export failed: ${error.message}`);
+  } finally {
+    if (job && vsuMidiJob === job) {
+      vsuMidiJob = null;
+      setLoadProgress('vsu-midi');
+      updatePlaybackButtons();
+    }
+  }
 });
 
 let wavSong, wavFilename;
@@ -5745,15 +5825,28 @@ document.getElementById('chipSupportButton').addEventListener('click', () => {
 
 let lilyPondPrepared = null;
 let lilyPondSource = null;
-exportLilyPondButton.addEventListener("click", () => {
-  if (!scoreExportAvailable()) return;
+exportLilyPondButton.addEventListener("click", async () => {
+  const plan = songPlayer?.timelinePlan;
+  if (vsuLilyJob || (!plan && !scoreExportAvailable())) return;
+  let job;
   try {
-    const source=scoreExportSource();
+    const source = notationSource();
     if (lilyPondSource !== source) {
-      lilyPondPrepared = analyzeLilyPondSource(source);
-      lilyPondSource = source;
       const help = document.getElementById('lilyPondTempoHelp');
-      exportTempo.prepare(source,lilyPondBpmInput,help);
+      if (plan) {
+        vsuLilyJob = job = new AbortController();
+        exportLilyPondButton.disabled = true;
+        setLoadProgress('vsu-lily', 'Preparing VSU score…');
+        const analysis = await prepareVsuSheet(plan, job.signal);
+        if (job.signal.aborted || source !== notationSource()) return;
+        lilyPondPrepared = analysis;
+        lilyPondBpmInput.value = '120';
+        help.textContent = 'CH1–5 use the pitch at key-on. BPM sets the 1/16 grid.';
+      } else {
+        lilyPondPrepared = analyzeLilyPondSource(source);
+        exportTempo.prepare(source,lilyPondBpmInput,help);
+      }
+      lilyPondSource = source;
       const list = document.getElementById('lilyPondChannels');
       list.replaceChildren();
       lilyPondPrepared.channels.forEach((channel, index) => {
@@ -5767,13 +5860,21 @@ exportLilyPondButton.addEventListener("click", () => {
       });
     }
     lilyPondExportDialog.showModal();
-  } catch (error) { lilyPondSource = null; setStatus(`LilyPond analysis failed: ${error.message}`); }
+  } catch (error) {
+    if (!job?.signal.aborted) { lilyPondSource = null; setStatus(`LilyPond analysis failed: ${error.message}`); }
+  } finally {
+    if (job && vsuLilyJob === job) {
+      vsuLilyJob = null;
+      setLoadProgress('vsu-lily');
+      updatePlaybackButtons();
+    }
+  }
 });
 lilyPondExportDialog.querySelector("form").addEventListener("submit", event => {
   if (event.submitter?.value !== "export") return;
-  if (!scoreExportAvailable() || !lilyPondBpmInput.reportValidity()) {event.preventDefault();return;}
+  if ((!songPlayer?.timelinePlan && !scoreExportAvailable()) || !lilyPondBpmInput.reportValidity()) {event.preventDefault();return;}
   try {
-    if (lilyPondSource !== scoreExportSource() || !lilyPondPrepared) throw new Error('Reopen LilyPond export for the current analysis');
+    if (lilyPondSource !== notationSource() || !lilyPondPrepared) throw new Error('Reopen LilyPond export for the current analysis');
     const channelIndices = Array.from(document.getElementById('lilyPondChannels').querySelectorAll('input:checked'), input => Number(input.value));
     if (!channelIndices.length) { event.preventDefault(); setStatus('Select at least one channel for LilyPond export.'); return; }
     const result = exportLilyPondAnalysis(lilyPondPrepared, { bpm: Number(lilyPondBpmInput.value), fileName: lastLoadedFileName, channelIndices, groups:getScoreGroups(scoreExportBuffer()) });

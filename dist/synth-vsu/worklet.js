@@ -42,7 +42,8 @@ class VsuProcessor extends AudioWorkletProcessor {
 			this.captureAddress = this.vgmState + stateSize;
 			this.liveValuesAddress = this.captureAddress + exports.vsu_snapshot_size();
 			this.liveEnvelopeWord = (this.liveValuesAddress - this.captureAddress) / Uint32Array.BYTES_PER_ELEMENT + 1;
-			this.pcm = this.captureAddress + Math.ceil(exports.vsu_live_snapshot_size() / 4) * 4;
+			this.pitchHistoryAddress = this.captureAddress + Math.ceil(exports.vsu_live_snapshot_size() / 4) * 4;
+			this.pcm = this.pitchHistoryAddress + 1024 * Int16Array.BYTES_PER_ELEMENT;
 			this.liveChannel = null;
 			this.liveWriteSequence = 0;
 			this.nextLiveReport = 0;
@@ -469,6 +470,10 @@ class VsuProcessor extends AudioWorkletProcessor {
 		const source = playbackId === null ? 'synth' : 'vgm';
 		const channel = this.liveChannel;
 		const voice = this.readVoice(source === 'synth' ? this.state : this.vgmState, channel, true);
+		if (voice && source === 'vgm' && channel === MODULATION_CHANNEL && this.watchPitchHistory) {
+			const length = this.core.vsu_snapshot_pitch_history(this.vgmState, this.pitchHistoryAddress, 1024);
+			voice.pitchHistory = new Int16Array(this.core.memory.buffer, this.pitchHistoryAddress, length).slice();
+		}
 		this.port.postMessage({
 			type: 'live-state', source, channel, voice, playbackId, revision: this.liveRevision,
 			sequence: this.liveWriteSequence, ...(edit ? { edit } : {}),
@@ -486,9 +491,10 @@ class VsuProcessor extends AudioWorkletProcessor {
 		for (let channel = 0; channel < VSU_CHANNEL_COUNT; channel++) {
 			this.core.vsu_snapshot_live_voice(state, channel, this.captureAddress);
 			const active = Boolean(words[1]), ev0 = words[5], ev1 = words[6] & 3, level = words[this.liveEnvelopeWord];
+			const pitch = this.envelopePitch && active && channel !== NOISE_CHANNEL ? words[this.liveEnvelopeWord - 1] : undefined;
 			const previous = this.envelopeStates[channel];
-			if (previous && active === previous.active && ev0 === previous.ev0 && ev1 === previous.ev1 && level === previous.level) continue;
-			this.envelopeStates[channel] = { ev0, ev1, level, active };
+			if (previous && active === previous.active && ev0 === previous.ev0 && ev1 === previous.ev1 && level === previous.level && pitch === previous.pitch) continue;
+			this.envelopeStates[channel] = { ev0, ev1, level, active, ...(pitch === undefined ? {} : {pitch}) };
 			changed = true;
 		}
 		if (changed) this.port.postMessage({ type: 'envelope-state', playbackId,
@@ -569,11 +575,13 @@ class VsuProcessor extends AudioWorkletProcessor {
 				break;
 			case 'live-watch':
 				this.liveChannel = message.channel;
+				this.watchPitchHistory = message.pitchHistory;
 				this.liveRevision = message.revision;
 				this.liveDirty = true;
 				break;
 			case 'envelope-watch':
 				this.envelopeWatch = message.enabled;
+				this.envelopePitch = Boolean(message.includePitch);
 				this.envelopeRevision = message.revision;
 				this.envelopePlaybackId = undefined;
 				this.nextEnvelopeReport = 0;

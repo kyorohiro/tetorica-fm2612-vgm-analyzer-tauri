@@ -1,6 +1,6 @@
 {
   "name": "tetorica-fm2612-vgm-analyzer-tauri",
-  "version": "0.100.14",
+  "version": "0.100.15",
   "private": true,
   "scripts": {
     "dev": "tauri dev",

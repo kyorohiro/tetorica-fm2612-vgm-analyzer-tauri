@@ -81,8 +81,9 @@ export function createVsuAudio({ volume = .6, onError = () => {}, onVgmState = (
 	let nextTimedRequest = 0;
 	let nextCodeWaveEdit = 0;
 	let liveChannel = null;
+	let pitchHistory = false;
 	let liveRevision = 0;
-	let envelopeMonitor = false;
+	let envelopeMonitor = false, envelopePitch = false;
 	let envelopeRevision = 0;
 
 	function takeRequest(requests, request) {
@@ -159,12 +160,12 @@ export function createVsuAudio({ volume = .6, onError = () => {}, onVgmState = (
 			if (!context.audioWorklet) throw new Error('VSU audio requires AudioWorklet over HTTPS or localhost.');
 			output.gain.value = volume;
 			output.connect(context.destination);
-			const bytes = fetch(new URL('./vsu.wasm?v=vsu-noise', import.meta.url), { signal: current.abort.signal }).then(response => {
+			const bytes = fetch(new URL('./vsu.wasm?v=vsu-pitch-history', import.meta.url), { signal: current.abort.signal }).then(response => {
 				if (!response.ok) throw new Error(`Unable to load the VSU core (HTTP ${response.status}).`);
 				return response.arrayBuffer();
 			});
 			const [wasmBinary] = await Promise.all([
-				bytes, context.resume(), context.audioWorklet.addModule(new URL('./worklet.js?v=vsu-note-gate', import.meta.url)),
+				bytes, context.resume(), context.audioWorklet.addModule(new URL('./worklet.js?v=vsu-live-notes', import.meta.url)),
 			]);
 			current.abort.signal.throwIfAborted();
 			current.wasmBinary = wasmBinary;
@@ -225,8 +226,8 @@ export function createVsuAudio({ volume = .6, onError = () => {}, onVgmState = (
 			for (const [channel, gain] of channelGains.entries()) {
 				if (gain !== 1) send({ type: 'channel-gain', channel, gain });
 			}
-			if (liveChannel !== null) send({ type: 'live-watch', channel: liveChannel, revision: liveRevision });
-			if (envelopeMonitor) send({ type: 'envelope-watch', enabled: true, revision: envelopeRevision });
+			if (liveChannel !== null) send({ type: 'live-watch', channel: liveChannel, pitchHistory, revision: liveRevision });
+			if (envelopeMonitor) send({ type: 'envelope-watch', enabled: true, includePitch: envelopePitch, revision: envelopeRevision });
 		})();
 		current.ready = Promise.race([load, failure]).catch(async error => {
 			await close(current, error).catch(() => {});
@@ -346,19 +347,21 @@ export function createVsuAudio({ volume = .6, onError = () => {}, onVgmState = (
 				catch (error) { takeRequest(requests, id)?.reject(error); }
 			});
 		},
-		setLiveChannel(channel) {
+		setLiveChannel(channel, history = false) {
 			if (channel !== null && (!Number.isInteger(channel) || channel < 0 || channel >= 6))
 				throw new RangeError('Choose a VSU channel from 0 to 5.');
-			if (channel === liveChannel) return;
+			if (channel === liveChannel && pitchHistory === history) return;
+			pitchHistory = history;
 			liveChannel = channel;
 			liveRevision++;
-			if (session?.active) send({ type: 'live-watch', channel, revision: liveRevision });
+			if (session?.active) send({ type: 'live-watch', channel, pitchHistory, revision: liveRevision });
 		},
-		setEnvelopeMonitor(enabled) {
-			if (enabled === envelopeMonitor) return;
+		setEnvelopeMonitor(enabled, includePitch = false) {
+			if (enabled === envelopeMonitor && includePitch === envelopePitch) return;
+			envelopePitch = includePitch;
 			envelopeMonitor = enabled;
 			envelopeRevision++;
-			if (session?.active) send({ type: 'envelope-watch', enabled, revision: envelopeRevision });
+			if (session?.active) send({ type: 'envelope-watch', enabled, includePitch: envelopePitch, revision: envelopeRevision });
 		},
 		writeLiveChannel({ source, channel, playbackId, register, mask, value }) {
 			const current = session;

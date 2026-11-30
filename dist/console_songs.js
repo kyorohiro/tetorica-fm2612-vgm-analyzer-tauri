@@ -12,8 +12,8 @@ import {parseVsuVgm} from './synth-vsu/vgm.js';
 
 function vsuSong(plan, update, getMuteMask, setOutput) {
   let state = 'stopped', position = 0, message = '', revision = 0, seeking = false;
-  let observer;
-  const engine = createVsuAudio({volume:1,onLiveState(event) {
+  let observer, noteObserver;
+  const engine = createVsuAudio({volume:1,onEnvelopeState(states) {noteObserver?.(states);},onLiveState(event) {
     observer?.(event.source === 'vgm' ? event.voice : null);
   },onVgmState(event) {
     state = event.state;
@@ -21,8 +21,9 @@ function vsuSong(plan, update, getMuteMask, setOutput) {
     update();
   }, onError(error) {state = 'stopped'; message = error.message; update();}});
   return {
-    usesOwnAudio:true,
-    watchVoice(channel, callback) {observer = callback; engine.setLiveChannel(channel);},
+    usesOwnAudio:true, timelinePlan:plan,
+    watchNotes(callback) {noteObserver = callback; engine.setEnvelopeMonitor(Boolean(callback), Boolean(callback));},
+    watchVoice(channel, callback, pitchHistory = false) {observer = callback; engine.setLiveChannel(channel, pitchHistory);},
     setMuteMask(mask) {if (engine.output) engine.setVgmMask(63 & ~mask);},
     read:() => ({state,seeking,canSeek:!seeking && state !== 'starting',durationSeconds:plan.durationTicks / 44100,canPlay:['stopped','ended'].includes(state),canPause:state === 'playing',
       canResume:state === 'paused',paused:state === 'paused',canStop:['starting','playing','paused'].includes(state),
@@ -37,8 +38,8 @@ function vsuSong(plan, update, getMuteMask, setOutput) {
         engine.playVgm(plan,{mask:63 & ~getMuteMask()});
       } catch (error) {if (ticket === revision) {state = 'stopped'; message = error.message; update();}}
     },
-    async seek(seconds) {
-      const ticket = ++revision, paused = state !== 'playing';
+    async seek(seconds, {paused = state !== 'playing'} = {}) {
+      const ticket = ++revision;
       seeking = true; message = ''; update();
       try {
         await engine.ensureReady();
@@ -140,7 +141,7 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
       else await engine.loadSsf(song.set,song.path);
     }
     return {
-      watchVoice:engine.watchVoice,
+      watchVoice:engine.watchVoice, watchNotes:engine.watchNotes, timelinePlan:engine.timelinePlan,
       async setScspWaveforms(enabled) {
         if (chip !== 'SCSP' || enabled === scspWaves) return;
         scspWaves = enabled;
@@ -191,11 +192,11 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
           });
         } finally {worker.terminate();}
       },
-      async seek(seconds) {
+      async seek(seconds, options) {
         const revision = ++playRevision;
         finished = false;
         if (chip !== 'VSU') await audio();
-        if (!disposed && revision === playRevision) await engine.seek(seconds);
+        if (!disposed && revision === playRevision) await engine.seek(seconds, options);
       },
       async play() {
         const revision = ++playRevision;
