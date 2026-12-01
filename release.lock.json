@@ -1,10 +1,10 @@
 {
-  "archive": "hello_ymfm_wasm_0.100.18_itch_vgm_analyzer.zip",
+  "archive": "hello_ymfm_wasm_0.100.19_itch_vgm_analyzer.zip",
   "files": {
     "LICENSE": "2d2e9213c170a9866c616fa85b6da993a6724e10befc61f468ed9bfb84c4691c",
     "THIRD_PARTY_LICENSES.txt": "e5b4f77bb0d3fea44629fa5a82ca2e3c7cfa966cac0ef8a5e9ff7808279ca260",
     "analyzer_core.js": "0afc79966aa3a613be8c466f86825a1a9b12d458099dc4707c4e265bc414cb5b",
-    "analyzer_theme.css": "6f2643fbc671c07a04a232196fe94325125b4b7eecc89031cf1411841b67620c",
+    "analyzer_theme.css": "1cea14089d24e438048a0510eec760bb07c799ae74cfb20a4068974408a95535",
     "assets/opna-rhythm/LICENSE": "fc3f6037e016ec318ec521034aa3c643a01c557c216859bf4dc49b0031ce94f7",
     "assets/opna-rhythm/README.md": "4f4f836fd113bdf184b893cc0a2e300ddd43f119b979d37a2642926fdcada0b9",
     "assets/opna-rhythm/generate.mjs": "7280f97c5b0fe3a7334d50a680501eae06b4dc72065d86a95ea85351315e69cf",
@@ -113,7 +113,7 @@
     "huc6280_instruments.js": "3bfa897bc04390bac2f3ad3b8f94cf079b59bafc1d4258f897e2a1811811aa4e",
     "huc6280_monitor.js": "ed03926a178b48460f0ab14dc46e65a35199cc3b090d85d081a094154db25bad",
     "huc6280_notes.js": "03cba513e8da8b349eeefdf433f0ef86e6b4b79cc9b8308257982c7bb4b80899",
-    "index.html": "67ca234d7e09f9952c3829465c6e4ddfae1d0a957dd67fd31d4ec06b8a64c3f9",
+    "index.html": "cc89aa99698cfd7cc968795fb08feae9974abde10a4e7e4168c730f1428ddb8d",
     "js/adpcm_a_sample.js": "bcf050acf3a92fdfea8dcc8310adc4dddd83b4a53b5e2ffe0f9b0a6a0bad0d30",
     "js/adpcm_b_sample.js": "616e80162180173f5ece40127c40c3009abc59de143cf7c962860374810f2829",
     "js/audio_decode.js": "0f972b3983adb38f09e218cf4f1b1dc2fc5e840f0e3cf754c4bd2cd40083e9f4",
@@ -481,7 +481,7 @@
     "sources/scsp-sdk/vendor/mame-scsp/upstream/scsp.h": "b67689dc7ce10019c9d0b189c821ae3bdb7541e561fcfb897a882d79db5a7147",
     "sources/scsp-sdk/vendor/mame-scsp/upstream/scspdsp.cpp": "9d4b1de166e5d7d5128b591c612eff3fd5cec78af79c1acabb9d5e93341917fd",
     "sources/scsp-sdk/vendor/mame-scsp/upstream/scspdsp.h": "db522ecaa04665063e46f7f6c699eb7781c672fd7624ac58a60b0b180652d3cc",
-    "sources/sid-song-engines.zip": "5e758b7e661b578f3d237a75320645c7fc93abbc1489f2ea5388e0e43a2998ec",
+    "sources/sid-song-engines.zip": "8225fd410da00a572cd51ea916474fb7c658ef968bcdfc21c8b85853d1dd97b2",
     "sources/sid/LICENSE": "2d2e9213c170a9866c616fa85b6da993a6724e10befc61f468ed9bfb84c4691c",
     "sources/sid/README.md": "b5a7268abdb4ea098a26083aa035e268c78873672b98b4f41c3dfb02ec0260f7",
     "sources/sid/scripts/build_sid_wasm.sh": "ee1040e32f9021efe31a013dcf10ae388b0b0129d6eb6d4921853c2eadf37c71",
@@ -773,7 +773,7 @@
     "vendor/osmd/README.md": "7764397dc0ebe284b664d9bba6392edd92effd273b97540d261193af7674b6f5",
     "vendor/osmd/opensheetmusicdisplay.min.js": "888b744196665ab10dba7ee311784deea9e1c545cf60b6089d455afec6b50a3f",
     "vendor/osmd/opensheetmusicdisplay.min.js.LICENSE.txt": "a9e0942115f76ed548dc3f56c3e0d9b64ef21c2e8b2e762f0804e1d1a6a887fb",
-    "vgm_analyzer.js": "3d0402ba798652c9d80f1f9ad12db84d0c75c2f6d6e1c486ebf871eccadec634",
+    "vgm_analyzer.js": "29d543f637ee48dd39258af400ccdf46016e5a02bfc33d3627d352bdb00ea294",
     "vgm_json.js": "62172ee3778adf98d15f4f0b08a446bff52b50309d04a46cea3ecd09d7ff1dbd",
     "vgm_lilypond.js": "c8a6d9c0b3505a4c49d7a563c43a51f60e56677eb6e1cd9fb6f3d8a82c0ffc9d",
     "vgm_midi.js": "6253424617832601e263652aa3d456b2971f6f54df61717d55c01b7d9aceebec",
@@ -793,8 +793,8 @@
     "wonderswan_voice_view.js": "848571944a74890bfc48e069937c635be95db0e2b08dbcc11dccec6ba48c4713",
     "wonderswan_wave_view.js": "85f2423a48458238705c23234466262e081ff7a7d4a2743efd16999613843a95",
     "wonderswan_waves.js": "2f97d7bd2a2fc72fd02ba1bc6c310e9d277c517c8b8b1cd7ed79444b78642677",
-    "x1_010_instruments.js": "c634c12837ef58dcfa8931b7f242d44f94780f037e4346860d759f8bd1133558",
-    "x1_010_monitor.js": "df11b286a39b1f350a82783f7c69e82dc847f851765ee9b1cf85313a4f7140b1",
+    "x1_010_instruments.js": "16ba47a917f1267185b23d763f37e88972e0901ae2949a2fc096d2d144ab4da3",
+    "x1_010_monitor.js": "8487bbd7d336141360de999837ff9252b3dfd1891b940a597cccd67deba4f30a",
     "x1_010_playback.js": "0427fa7606c9cbf942ad719b27ed51004e7686d89a8e63200666de5031ca410b",
     "y8950_adpcm_monitor.js": "f8658bf3d1398d513f487a01015f47c931fccf42f57eae4ab3a8babfc7b95b17",
     "ym2413_monitor.js": "309261dd9a98af20dbbd0f84281651f4aa4db42ec219d1ec6b925f453650fd12",
@@ -808,6 +808,6 @@
     "ymz280b_monitor.js": "90753a9e55633f974b117ee56afafe2222a5e42df6353e91af7d7385375d4bf9",
     "ymz280b_playback.js": "348239ce4889189896aa3090240c19c568915bdd67dd8fcae14add178ccc756a"
   },
-  "sha256": "05177d983021974b4002bb2fa6e899766140d924a0f5ad84f14950f82c4df53f",
-  "version": "sha256-05177d983021"
+  "sha256": "7a4af88365945de2b4f0f221fff81a457902c15da45c88a105a7428de5e88bdc",
+  "version": "sha256-7a4af8836594"
 }
