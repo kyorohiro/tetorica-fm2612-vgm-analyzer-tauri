@@ -131,7 +131,7 @@
       <dialog aria-labelledby="heading">
         <header><h2 id="heading">Files & Folders</h2><button id="close" type="button" aria-label="Close menu">✕</button></header>
         <div class="choices"><button id="files" type="button">Open Files…</button><button id="folder" type="button">Open Folder…</button><button id="alwaysTop" type="button" aria-pressed="false">Always on Top: Off</button></div>
-        <p class="hint">VGM / VGZ / S98 · Folders include subfolders.<br>Open a collection, then press Play.</p>
+        <p class="hint">VGM / VGZ / S98 / GYM · Folders include subfolders.<br>Open a collection, then press Play.</p>
         <h3>Pinned</h3><ul id="pinned"></ul>
         <h3>Recent</h3><ul id="recent"></ul>
         <p class="hint">Pin items to keep them. Recent keeps the last 20 unpinned collections. Removing an item only removes its history entry.</p>

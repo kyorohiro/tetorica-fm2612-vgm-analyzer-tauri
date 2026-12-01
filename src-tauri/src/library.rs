@@ -77,7 +77,7 @@ fn trim(entries: &mut Vec<Entry>) {
 fn supported(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "vgm" | "vgz" | "s98"))
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "vgm" | "vgz" | "s98" | "gym"))
 }
 fn collect(paths: &[PathBuf], folder: bool) -> Result<Vec<PathBuf>, String> {
     let mut result = Vec::new();
@@ -120,7 +120,7 @@ fn collect(paths: &[PathBuf], folder: bool) -> Result<Vec<PathBuf>, String> {
     result.sort();
     result.dedup();
     if result.is_empty() {
-        return Err("No VGM, VGZ or S98 files found.".into());
+        return Err("No VGM, VGZ, S98 or GYM files found.".into());
     }
     if result.len() > FILE_LIMIT {
         return Err("Too many tracks. Choose fewer files.".into());
@@ -252,7 +252,7 @@ pub async fn library_choose(
             picker.blocking_pick_folder().map(|p| vec![p])
         } else {
             picker
-                .add_filter("VGM / VGZ / S98", &["vgm", "vgz", "s98"])
+                .add_filter("VGM / VGZ / S98 / GYM", &["vgm", "vgz", "s98", "gym"])
                 .blocking_pick_files()
         };
         let Some(chosen) = chosen else {
