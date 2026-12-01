@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-import {createX1010Cursor,drawX1010Wave} from './x1_010_monitor.js';
+import {createX1010Cursor,drawX1010Wave,drawLevels} from './x1_010_monitor.js';
 import {createX1010Playback} from './x1_010_playback.js';
-import {mountSampleInstruments} from './sample_instruments.js';
+import {mountSampleInstruments,mountUsedPcmList,createLivePcmCardIndex} from './sample_instruments.js';
 import {drawInstrumentWave} from './pcm_instrument_samples.js';
 import {encodeMonoSampleWav,encodeStereoWav} from './vgm_wav.js';
 
@@ -95,47 +95,70 @@ export function mountX1010Instruments(root,jump,index){
   });
 }
 
-// Keep this song-wide list independent from the selected channel and transport.
 export function mountX1010PcmList(root,buffer,index){
-  const label=document.createElement('label'),toggle=document.createElement('input');
-  toggle.type='checkbox';label.append(toggle,' Show all PCM waveforms');
-  const panel=document.createElement('section'),heading=document.createElement('h4');
-  heading.textContent='X1-010 PCM · Used';
-  const status=document.createElement('p'),grid=document.createElement('div');
-  status.setAttribute('role','status');grid.className='x1010-pcm-list';
-  panel.hidden=true;panel.append(heading,status,grid);root.append(label,panel);
+  const ranges=createLivePcmCardIndex(), waveRows=new Map();
+  let panel,waves,active=new Set();
+  const dispose=mountUsedPcmList(root,{
+    name:'X1-010',className:'x1010-pcm-list',scan:()=>scanX1010Instruments(buffer,index,{pcmOnly:true}),
+    label:(item,i)=>'PCM '+(i+1)+' · '+hex(item.start)+'–'+hex(item.end)+' · First use CH'+(item.channel+1),
+    draw:(plot,item)=>drawX1010Wave(plot,item.bytes),audition:x1010InstrumentWav,
+    setupPanel(container,grid){
+      panel=container;waves=document.createElement('div');waves.className='x1010-live-envelopes';
+      grid.after(waves);
+    },
+    onCard(card,item){
+      const state=document.createElement('small');
+      state.className='x1010-live-voice';state.textContent='Idle';card.append(state);
+      const key=item.start+'/'+item.end;
+      ranges.add(key,{card,item,state});
+    },
+  });
 
-  let scan,timer,count=0,finished=false;
-  function appendSample(item){
-    const card=document.createElement('figure'),caption=document.createElement('figcaption');
-    caption.textContent='PCM '+(count+1)+' · '+hex(item.start)+'–'+hex(item.end)+
-      ' · First use CH'+(item.channel+1);
-    card.append(caption);
-    if(item.bytes){
-      const plot=document.createElement('canvas');
-      plot.width=240;plot.height=40;plot.setAttribute('aria-label',caption.textContent);
-      drawX1010Wave(plot,item.bytes);card.append(plot);
-    }else card.append('Incomplete ROM data');
-    grid.append(card);
+  function waveRow(ch,cursor,muted){
+    let row=waveRows.get(ch);
+    if(!row){
+      const figure=document.createElement('figure'),label=document.createElement('figcaption');
+      const canvas=document.createElement('canvas');canvas.width=160;canvas.height=36;
+      canvas.setAttribute('aria-label','CH'+(ch+1)+' stereo envelope');
+      figure.append(label,canvas);waves.append(figure);
+      row={figure,label,canvas};waveRows.set(ch,row);
+    }
+    const b=ch*8,ram=cursor.ram,id=ram[b+5],env=ram.subarray(id*128,(id+1)*128);
+    const step=(cursor.envPhase[ch]>>>10)&127,level=env[step]??0;
+    const text='CH'+(ch+1)+' · Wave '+ram[b+1]+' · Envelope '+id+' · L '+(level>>>4)+' / R '+(level&15)+(muted?' · Muted':'');
+    if(row.label.textContent!==text)row.label.textContent=text;
+    row.figure.hidden=false;
+    if(row.step===step && row.data && equal(row.data,env))return;
+    row.step=step;row.data=env.slice();
+    drawLevels(row.canvas,env.map(v=>v>>>4),env.map(v=>v&15));
+    const ctx=row.canvas.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(Math.floor(step*row.canvas.width/128),0,1,row.canvas.height);
   }
-  function read(){
-    if(!toggle.checked || !root.isConnected)return;
-    try{
-      const done=scan.step();
-      // Limit plot creation per turn, including when opening a long track.
-      const end=Math.min(scan.items.length,count+4);
-      for(;count<end;count++)appendSample(scan.items[count]);
-      finished=done && count===scan.items.length;
-      if(finished){
-        status.textContent=count ? '' : 'No PCM samples used in this track.';
-        scan=null;
-      }else timer=setTimeout(read,0);
-    }catch(error){finished=true;scan=null;status.textContent=error.message;}
+  function update(cursor,mutes){
+    if(panel.hidden)return;
+    const playing=new Map(),waveChannels=new Set();
+    for(let ch=0;cursor && ch<16;ch++){
+      const b=ch*8,ram=cursor.ram;
+      if(!(ram[b]&1))continue;
+      if(ram[b]&2){waveRow(ch,cursor,mutes[ch]);waveChannels.add(ch);continue;}
+      const start=ram[b+4]<<12,end=(256-ram[b+5])<<12;
+      const entry=ranges.find(start+'/'+end,start,end,cursor.rom,cursor.coverage,cursor.romVersion);
+      if(!entry)continue;
+      const voices=playing.get(entry)??[];
+      const level=ram[b+1];
+      voices.push('CH'+(ch+1)+' · L '+(level>>>4)+' / R '+(level&15)+(mutes[ch]?' · Muted':''));
+      playing.set(entry,voices);
+    }
+    for(const [ch,row] of waveRows)if(!waveChannels.has(ch))row.figure.hidden=true;
+    for(const entry of active)if(!playing.has(entry)){
+      entry.card.classList.remove('is-playing');entry.state.textContent='Idle';
+    }
+    for(const [entry,voices] of playing){
+      entry.card.classList.add('is-playing');
+      const text=voices.join(' ｜ ');
+      if(entry.state.textContent!==text)entry.state.textContent=text;
+    }
+    active=new Set(playing.keys());
   }
-  toggle.onchange=()=>{
-    clearTimeout(timer);panel.hidden=!toggle.checked;
-    if(!toggle.checked || finished)return;
-    scan??=scanX1010Instruments(buffer,index,{pcmOnly:true});
-    status.textContent='Reading PCM samples…';timer=setTimeout(read,0);
-  };
+  return {dispose,update};
 }
