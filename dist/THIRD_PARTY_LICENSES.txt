@@ -1,3 +1,4 @@
+HES CPU, bus and file reader: hes-js by Mitsutaka Okazaki, ISC. See hes/LICENSE.md and hes/README.md.
 Sega PSG: original Tetorica implementation, BSD-3-Clause. See licenses/tetorica_sega_psg/ and sources/SegaPSG.md. Hardware reference: SMS Power! SN76489 documentation by Maxim and contributors.
 NES APU: JSNES, Apache-2.0. See licenses/jsnes/ for authors and licenses.
 FDS: fixNES-derived, MIT. See licenses/fixnes-fds/.
