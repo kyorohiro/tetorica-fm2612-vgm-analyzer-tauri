@@ -40,9 +40,27 @@ export async function readHesPlaylists(files, tracks) {
       const id = match[2].startsWith('$') ? parseInt(match[2].slice(1),16) : Number(match[2]);
       if (!track || id > 255) continue;
       if (!lists.has(track)) lists.set(track, []);
-      const duration = playSeconds(line.slice(match[0].length).split(',')[1]);
-      lists.get(track).push({id, ...(duration === null ? {} : {seconds:duration}), title:match[3].replaceAll('\\,', ',').trim()});
+      const [, play, , fade] = line.slice(match[0].length).split(',');
+      const duration = playSeconds(play);
+      const fadeSeconds = playSeconds(fade) ?? 0;
+      lists.get(track).push({id, ...(duration === null ? {} : {seconds:duration}), ...(fadeSeconds ? {fadeSeconds} : {}), title:match[3].replaceAll('\\,', ',').trim()});
     }
   }
   return lists;
+}
+
+export function hesPlaylistRow(source, entry, listed) {
+  const label = entry.title ? entry.id+' · '+entry.title : 'Subtune '+entry.id;
+  return {name:source.name, webkitRelativePath:source.webkitRelativePath,
+    playlistLabel:source.name+' · '+label, source, entry, listed,
+    arrayBuffer:()=>source.arrayBuffer()};
+}
+
+export function expandHesPlaylist(files, lists) {
+  return files.flatMap(file => {
+    if (!/\.hes$/i.test(file.name)) return [file];
+    const listed = lists.get(file);
+    const entries = listed ?? Array.from({length:256}, (_,id)=>({id}));
+    return entries.map(entry=>hesPlaylistRow(file,entry,listed));
+  });
 }
