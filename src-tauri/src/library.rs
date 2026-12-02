@@ -74,10 +74,12 @@ fn trim(entries: &mut Vec<Entry>) {
         count <= RECENT_LIMIT
     });
 }
+const MUSIC_EXTENSIONS: &[&str] = &["vgm", "vgz", "s98", "gym", "2sf", "mini2sf", "2sflib"];
+
 fn supported(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "vgm" | "vgz" | "s98" | "gym"))
+        .is_some_and(|s| MUSIC_EXTENSIONS.contains(&s.to_ascii_lowercase().as_str()))
 }
 fn collect(paths: &[PathBuf], folder: bool) -> Result<Vec<PathBuf>, String> {
     let mut result = Vec::new();
@@ -120,7 +122,7 @@ fn collect(paths: &[PathBuf], folder: bool) -> Result<Vec<PathBuf>, String> {
     result.sort();
     result.dedup();
     if result.is_empty() {
-        return Err("No VGM, VGZ, S98 or GYM files found.".into());
+        return Err("No supported music files found.".into());
     }
     if result.len() > FILE_LIMIT {
         return Err("Too many tracks. Choose fewer files.".into());
@@ -252,7 +254,7 @@ pub async fn library_choose(
             picker.blocking_pick_folder().map(|p| vec![p])
         } else {
             picker
-                .add_filter("VGM / VGZ / S98 / GYM", &["vgm", "vgz", "s98", "gym"])
+                .add_filter("Music and DS libraries", MUSIC_EXTENSIONS)
                 .blocking_pick_files()
         };
         let Some(chosen) = chosen else {
@@ -388,6 +390,21 @@ mod tests {
         assert_eq!(entries.iter().filter(|e| !e.pinned).count(), 20);
         library.save(entries.clone()).unwrap();
         assert_eq!(Library::load(storage).unwrap().entries, entries);
+    }
+    #[test]
+    fn ds_folder_preserves_library_and_song_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("set");
+        fs::create_dir_all(root.join("songs")).unwrap();
+        fs::write(root.join("songs/track.MINI2SF"), b"track").unwrap();
+        fs::write(root.join("base.2sflib"), b"library").unwrap();
+        fs::write(root.join("standalone.2sf"), b"standalone").unwrap();
+        let mut library = Library::load(dir.path().join("recent.json")).unwrap();
+        let selection = library.select(vec![root.clone()], true).unwrap();
+        assert_eq!(selection.tracks.len(), 3);
+        for track in selection.tracks {
+            assert_eq!(library.files.get(&track.token), Some(&root.join(track.name)));
+        }
     }
     #[test]
     fn reopening_preserves_pin_and_folder_is_rescanned() {
