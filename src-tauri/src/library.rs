@@ -74,7 +74,7 @@ fn trim(entries: &mut Vec<Entry>) {
         count <= RECENT_LIMIT
     });
 }
-const MUSIC_EXTENSIONS: &[&str] = &["vgm", "vgz", "s98", "gym", "hes", "m3u", "2sf", "mini2sf", "2sflib"];
+const MUSIC_EXTENSIONS: &[&str] = &["zip", "vgm", "vgz", "s98", "gym", "gbs", "nsf", "nsfe", "hes", "m3u", "2sf", "mini2sf", "2sflib", "gsf", "minigsf", "gsflib"];
 
 fn supported(path: &Path) -> bool {
     path.extension()

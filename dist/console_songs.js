@@ -7,6 +7,7 @@ import {preparePsfSongSource} from './synth-spu/psf_song_source.js';
 import {createPsfPlaybackCore} from './synth-spu/psf_playback_core.js';
 import {SPU_SYNTH_MIX_HEADROOM} from './synth-spu/spu_synth_levels.js';
 
+import {SoundChipMixer, chipMixGains} from './js/soundchip_mixer.js';
 import {createVsuAudio} from './synth-vsu/audio.js';
 import {parseVsuVgm} from './synth-vsu/vgm.js';
 
@@ -80,6 +81,17 @@ export async function consoleSongEntries(files, signal) {
   for (const {path,file} of dsFiles) {
     if (/\.(?:2sf|mini2sf)$/i.test(path)) songs.push({format:'2SF',path,title:file.name,set:dsFiles});
   }
+  const gbaSets = new Map();
+  for (const file of files.filter(file => /\.(?:gsf|minigsf|gsflib)$/i.test(file.name))) {
+    if (!gbaSets.has(file.archiveRoot)) gbaSets.set(file.archiveRoot, []);
+    const path = (file.webkitRelativePath || file.name).replaceAll('\\','/');
+    gbaSets.get(file.archiveRoot).push({path,file});
+  }
+  for (const set of gbaSets.values()) {
+    for (const {path,file} of set) {
+      if (/\.(?:mini)?gsf$/i.test(path)) songs.push({format:'GSF',path,title:file.name,set});
+    }
+  }
   const ssf = files.filter(file => /\.(ssf|minissf|ssflib)$/i.test(file.name));
   if (ssf.length) {
     const set = await readScspSsfSet(ssf,{signal});
@@ -95,13 +107,13 @@ export async function consoleSongEntries(files, signal) {
 
 /** One selected playlist track owns its engine, output and mute state. */
 export async function createConsoleSong(song, {getMaster, update, connectOutput, releaseOutput, onEnded}) {
-  if (song.format === '2SF') {
+  if (song.format === '2SF' || song.format === 'GSF') {
     const {createDsSong} = await import('./ds_song.js');
     // Desktop entries read through native tokens and cannot cross a Worker boundary.
     if (song.set.some(entry => !(entry.file instanceof Blob))) {
       const {assembleTwoSf} = await import('./synth-nitro-ds/2sf_source.js');
       const sources = song.set.map(({path,file}) => ({path,size:file.size,arrayBuffer:() => file.arrayBuffer()}));
-      const {rom,tags} = await assembleTwoSf(song.path,sources,{maxRomBytes:64*1024*1024});
+      const {rom,tags} = await assembleTwoSf(song.path,sources,{maxRomBytes:64*1024*1024, gsf:song.format === 'GSF'});
       song = {...song,set:{rom,tags}};
     }
     return createDsSong(song, {getMaster, update, connectOutput, releaseOutput, onEnded});
@@ -112,6 +124,14 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
   let spuWaves = false, scspWaves = false;
   const psf = song.format === 'PSF1';
   const chip = psf ? 'SPU' : song.format === 'VSU' ? 'VSU' : 'SCSP';
+  const mixerId = psf ? 'ps1' : chip.toLowerCase();
+  const mixer = new SoundChipMixer();
+  let source, disconnectStrip, channelGains = [1,1];
+  function setChipMix({gain,pan,muted}) {
+    const settings = {volume:gain,pan,muted};
+    mixer.set(mixerId,settings);
+    channelGains = chipMixGains(settings);
+  }
   const tags = psf && song.set.records.get(song.path)?.tags;
   const length = tags ? parseScspSsfTime(tags.get('length')) : null;
   const duration = length === null ? null : length + (parseScspSsfTime(tags.get('fade')) || 0);
@@ -119,8 +139,13 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
     if (output) output.gain.value = value * (psf ? SPU_SYNTH_MIX_HEADROOM * fadeGain : 1);
   }
   function attach(node) {
-    if (disposed) return;
-    output = node;
+    if (disposed || source === node) return;
+    source = node;
+    disconnectStrip?.();
+    // The standalone VSU engine initially connects its gain to the speakers.
+    if (chip === 'VSU') source.disconnect();
+    output = source.context.createGain();
+    disconnectStrip = mixer.connect(mixerId,mixerId,source,output);
     setVolume(getMaster());
     connectOutput();
   }
@@ -128,7 +153,7 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
     if (disposed) throw new Error('Track closed');
     if (!context) {context = new AudioContext(); attach(context.createGain());}
     await context.resume();
-    return {context, gain:output, outputNode:output};
+    return {context, gain:source, outputNode:source};
   }
   function changed() {
     if (disposed || !engine) return;
@@ -149,6 +174,7 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
     disposed = true;
     playRevision++;
     if (output) releaseOutput(output.context);
+    disconnectStrip?.();
     engine?.dispose();
     if (context) void context.close();
   }
@@ -173,6 +199,8 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
       else await engine.loadSsf(song.set,song.path);
     }
     return {
+      mixerId, setChipMix,
+      setSpuVoice:engine.setLiveVoice, setSpuAudition:engine.setMonitorEnabled,
       watchVoice:engine.watchVoice, watchNotes:engine.watchNotes, timelinePlan:engine.timelinePlan,
       async setScspWaveforms(enabled) {
         if (chip !== 'SCSP' || enabled === scspWaves) return;
@@ -205,7 +233,7 @@ export async function createConsoleSong(song, {getMaster, update, connectOutput,
       },
       get wavDuration() {return psf ? duration : engine.read().durationSeconds;},
       async exportWav({maxSeconds,onProgress}) {
-        const job = {maxSeconds,mask:muteMask,master:getMaster(),song,length,fade:duration === null ? 0 : duration-length};
+        const job = {maxSeconds,mask:muteMask,master:getMaster(),channelGains,song,length,fade:duration === null ? 0 : duration-length};
         if (song.format === 'SSF') {
           const {ram,totalSamples,lengthSeconds,fadeSeconds,volume} = await prepareScspSsfSource(song.set,song.path);
           job.song = {format:'SSF',source:{ram,totalSamples,lengthSeconds,fadeSeconds,volume}};

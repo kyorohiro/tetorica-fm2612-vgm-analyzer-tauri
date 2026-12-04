@@ -1,8 +1,10 @@
+NSF CPU: chips/m6502 by Andre Weissflog, zlib/libpng. See nsf/LICENSE-m6502.
 HES CPU, bus and file reader: hes-js by Mitsutaka Okazaki, ISC. See hes/LICENSE.md and hes/README.md.
 Sega PSG: original Tetorica implementation, BSD-3-Clause. See licenses/tetorica_sega_psg/ and sources/SegaPSG.md. Hardware reference: SMS Power! SN76489 documentation by Maxim and contributors.
 NES APU: JSNES, Apache-2.0. See licenses/jsnes/ for authors and licenses.
 FDS: fixNES-derived, MIT. See licenses/fixnes-fds/.
 NES/FDS shared WASM port: Apache-2.0 and MIT. See licenses/tetorica-nes/ and sources/NES-FDS.md for source and rebuilding.
+Game Boy Advance GSF: SkyEmu and Cult-of-GBA replacement BIOS (MIT). See gsf/NOTICES.txt.
 Nintendo DS 2SF: SkyEmu. See synth-nitro-ds/generated/skyemu-2sf-notices.txt.
 SNES SPC700 / S-DSP: snes_spc, LGPL-2.1-or-later. See licenses/snes-spc and sources/SNES-SPC.md for source and rebuilding.
 C64 SID common-factory dependency: chips/m6581 6581 approximation (zlib) and MIT sidera 8580 Preview, with BSD-3-Clause Tetorica hosts. See licenses/chips-m6581/, sources/SID.md and sources/SID8580.md for matching WASMs, source kits, original licenses and toolchain notices. The main playlist runs PAL PSID/RSID v2 using the C64 machine. Additional machine sources and notices are in sources/sid-song-engines.zip.

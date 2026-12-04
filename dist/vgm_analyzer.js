@@ -1,3 +1,9 @@
+import {useContinuousDriver,registerContinuousDriver} from './continuous_driver.js';
+import {createGbsDriver,readGbsHeader} from './gbs/driver.js';
+import {prepareDriverTrace} from './hes/import.js';
+import {prepareNsf} from './nsf/import.js';
+import {loadNsfe} from './nsf/nsfe.js';
+import {readNsfHeader} from './nsf/driver.js';
 import {registerContinuousHes, useContinuousHes} from './hes/continuous.js';
 import {expandHesPlaylist, hesPlaylistRow, readHesPlaylists} from './hes/subtunes.js';
 import {processWithHesFade} from './hes/fade.js';
@@ -179,6 +185,7 @@ function clearSong() {
   scspSlotView.reset();
   spuVoicePanel.hidden = true;
   spuVoiceView.reset();
+  gbaVoicePanel.hidden = true;
   dsVoicePanel.hidden = true;
   dsVoices.update(null);
   sidVoicePanel.hidden = true;
@@ -247,6 +254,7 @@ function playbackHeadSample() {
 
 function updateSeekPosition() {
   if (songPlayer) {
+    refreshGbaVoices();
     refreshDsVoices();
     refreshSidVoice();
     const state = songPlayer.read();
@@ -388,6 +396,73 @@ let effectsChain = null;
 let masterBoost = null;
 const sidVoicePanel = document.getElementById('sidVoicePanel');
 const sidVoiceView = mountSidVoiceView(sidVoicePanel);
+const gbaVoicePanel = document.getElementById('gbaVoicePanel');
+const gbaDirectWaves = document.getElementById('gbaDirectWaves');
+gbaDirectWaves.addEventListener('change',refreshGbaVoices);
+
+function drawGbaWave(canvas, samples, fifo) {
+  const ctx = canvas.getContext('2d'), width = canvas.width, half = canvas.height/2;
+  ctx.clearRect(0,0,width,canvas.height);
+  ctx.strokeStyle = '#857971';
+  ctx.beginPath(); ctx.moveTo(0,half); ctx.lineTo(width,half); ctx.stroke();
+  if (!samples) return;
+  ctx.strokeStyle = '#9c2819';
+  ctx.beginPath();
+  for (let x=0; x<width; ++x) {
+    const begin = Math.floor(x*4800/width), end = Math.floor((x+1)*4800/width);
+    let low = 127, high = -128;
+    for (let i=begin; i<end; ++i) {
+      const value = samples[2*i+fifo];
+      low = Math.min(low,value); high = Math.max(high,value);
+    }
+    ctx.lineTo(x,half-high*half/128);
+    ctx.lineTo(x,half-low*half/128);
+  }
+  ctx.stroke();
+}
+function refreshGbaVoices() {
+  const show = gbaDirectWaves.checked && !gbaVoicePanel.hidden && !document.hidden;
+  songPlayer?.setWaveCapture?.(show);
+  if (gbaVoicePanel.hidden || document.hidden || songPlayer?.chip !== 'GBA') return;
+  const body = gbaVoicePanel.querySelector('tbody');
+  if (!body.rows.length) {
+    for (const name of songPlayer.channelLabels) {
+      const row = body.insertRow();
+      row.insertCell().textContent = name;
+      for (const side of ['Left','Right']) {
+        const meter = document.createElement('meter');
+        meter.min = -60;
+        meter.max = 0;
+        meter.setAttribute('aria-label',name + ' ' + side);
+        row.insertCell().append(meter);
+      }
+      row.insertCell();
+      const waveCell = row.insertCell();
+      if (body.rows.length > 4) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256; canvas.height = 54;
+        canvas.setAttribute('aria-label',name+' PCM waveform');
+        waveCell.append(canvas);
+      }
+    }
+  }
+  gbaVoicePanel.querySelector('thead th:last-child').hidden = !show;
+  const samples = show ? songPlayer.readDirectSoundWaves() : null;
+  const levels = songPlayer.readLevels();
+  for (let ch=0; ch<body.rows.length; ++ch) {
+    const cells = body.rows[ch].cells;
+    cells[4].hidden = !show;
+    if (show && ch >= 4) drawGbaWave(cells[4].firstChild,samples,ch-4);
+    for (let side=0; side<2; ++side) {
+      const peak = levels?.[2*ch+side] || 0;
+      const db = Math.max(-60,Math.min(0,Math.round(20*Math.log10(peak))));
+      const meter = cells[1+side].firstChild;
+      if (meter.value !== db) meter.value = db;
+    }
+    const status = (songPlayer.muteMask & (1 << ch)) ? 'Muted' : '—';
+    if (cells[3].textContent !== status) cells[3].textContent = status;
+  }
+}
 const dsVoicePanel = document.getElementById('dsVoicePanel');
 const dsVoices = mountDsVoices(dsVoicePanel, refreshDsVoices);
 function refreshDsVoices() {
@@ -399,7 +474,12 @@ function refreshSidVoice() {
   void songPlayer.observe(state => {if (!sidVoicePanel.hidden) sidVoiceView.update(state);});
 }
 const spuVoicePanel = document.getElementById('spuVoicePanel');
-const spuVoiceView = mountSpuVoiceView(spuVoicePanel,syncSpuWaveforms);
+const spuVoiceView = mountSpuVoiceView(spuVoicePanel,syncSpuWaveforms,
+  voice => songPlayer?.setSpuVoice?.(voice),
+  enabled => {
+    const track = songPlayer;
+    track?.setSpuAudition?.(enabled).catch(error => {if (songPlayer === track) reportPlaybackError(error);});
+  });
 function syncSpuWaveforms() {
   const track = songPlayer;
   if (track?.chip === 'SPU') void track.setSpuWaveforms(spuVoiceView.enabled && !spuVoicePanel.hidden && !document.hidden)
@@ -434,7 +514,7 @@ const spcView = mountSpcAnalyzer({
     }
     return audioContext;
   },
-  getMasterVolume:() => Math.min(masterVolume,3.8),
+  getMasterVolume:() => masterVolume,
   onAudioReady:() => rewireAudioGraph(),
   onState:state => {updatePlaybackButtons(state); if(state.active)requestNoteishRender();},
   onStatus:setStatus,
@@ -834,7 +914,12 @@ const mixerUi = createMixerUi({
   resetButton: document.getElementById('mixerReset'),
   preferences: audioPreferences,
   onError(error) {setStatus(`Source Mixer update failed: ${error.message}`);},
-  onChange() { player?.clearCheckpoints(); flushPendingAudio(); },
+  onChange() {
+    if (spcView.active) spcView.setChipMix(audioPreferences.getChip('spc'));
+    if (songPlayer?.setChipMix) songPlayer.setChipMix(audioPreferences.getChip(songPlayer.mixerId));
+    player?.clearCheckpoints();
+    flushPendingAudio();
+  },
   onReset() {masterVolume = 1; updateMasterVolumeUi(); applyMasterVolume(); flushPendingAudio();},
 });
 document.getElementById('mixerMaster').addEventListener('input', event => {
@@ -978,22 +1063,22 @@ function renderMonitorToggles() {
   }
   monitorToggles.innerHTML = "";
   const append = createDockButtonAppender(monitorToggles,currentChipKind);
-  if (['sid','vsu','scsp','spu','nds'].includes(currentChipKind)) {
+  if (['sid','vsu','scsp','spu','nds','gba'].includes(currentChipKind)) {
     const keyOnMask = currentChipKind === 'scsp' ? songPlayer?.read().keyOnMask : 0;
     for (let channel = 0; songPlayer && channel < (songPlayer.channelCount ?? 3); channel++) {
       const button = document.createElement('button');
       const bit = 1 << channel;
       const muted = Boolean(songPlayer.muteMask & bit);
       button.type = 'button'; button.className = 'channel-toggle' + (muted ? ' is-muted' : '');
-      button.textContent = 'CH' + (channel+1);
-      button.setAttribute('aria-label',currentChipKind.toUpperCase()+' CH'+(channel+1));
+      button.textContent = songPlayer.channelLabels?.[channel] ?? ('CH' + (channel+1));
+      button.setAttribute('aria-label',currentChipKind.toUpperCase()+' '+button.textContent);
       button.setAttribute('aria-pressed',String(!muted));
       if (currentChipKind === 'scsp') {
         button.dataset.scspSlot = String(channel);
         button.title = 'SCSP slot ' + (channel + 1) + ' · Indicator: Key On';
         button.classList.toggle('is-key-on', Boolean(keyOnMask & bit));
       }
-      button.onclick = () => {songPlayer.setMuteMask(songPlayer.muteMask ^ bit); renderMonitorToggles();};
+      button.onclick = () => {songPlayer.setMuteMask(songPlayer.muteMask ^ bit); renderMonitorToggles(); refreshGbaVoices();};
       append(button);
     }
     return;
@@ -3137,6 +3222,19 @@ async function ensurePlaybackReady(vgm) {
   if (!engine) {
     engine = await createPlaybackEngine(vgm, {getFactory: getBrowserPlaybackFactory, masterVolume:Math.min(masterVolume,3.8), allowMissingYm2608RhythmRom: true,
       roms: {ym2608AdpcmA:ym2608AdpcmARomBytes, ymf278bWave:ymf278bWaveRomBytes}});
+    if (currentChipKind === 'nes') {
+      const nes = engine;
+      const process = nes.process.bind(nes);
+      nes.process = (left, right, frames) => {
+        process(left, right, frames);
+        // Keep the chip clock running but silence the mixer filter tail on full mute.
+        const allChannels = nes.fdsEnabled ? 0x3f : 0x1f;
+        if ((nes.mask & allChannels) === allChannels) {
+          left.fill(0, 0, frames);
+          right.fill(0, 0, frames);
+        }
+      };
+    }
     installOpnChannelMutes(engine, currentChipKind);
     for (const [index,psg] of dualPsg.entries()) {
       const part = engine.entries.get(psg.part.id+':0').engine;
@@ -3312,7 +3410,7 @@ async function ensurePlaybackReady(vgm) {
   if (!player) {
     player = new VgmPlayer(engine);
     if (['ym2612', 'ym2203', 'ym2608', 'ym2610', 'ym2151', 'gameboy', 'nes'].includes(currentChipKind)) {
-      player.checkpointIntervalSeconds = 5;
+      player.checkpointIntervalSeconds = lastParseInfo?.sourceHeader?.untimed ? 0 : 5;
       player.captureSeekState = () => structuredClone({channelMonitor, monitorFrequencyHigh, psgMonitor, pcmMonitor, opnAdpcm, lastYm2612DacEnable,
         ...(currentChipKind === 'ym2151' ? {opm:opmMonitor.saveState(),opmTracker:opmNoteTracker.saveState(),opmNoteChannels} : {}),
         ...(['gameboy','nes'].includes(currentChipKind) ? {apuNoteMonitor,apuNoteChannels} : {})});
@@ -3356,6 +3454,7 @@ async function ensurePlaybackReady(vgm) {
   if (!['ym2612', 'ym2203', 'ym2608', 'ym2610', 'ym2151', 'gameboy', 'nes'].includes(currentChipKind) || player.loadedSource !== currentBuffer) {
     player.load(currentBuffer, {logger:{warn:reportPlaybackWarning}});
     useContinuousHes(player.parser, currentBuffer);
+    useContinuousDriver(player.parser, currentBuffer);
     player.loadedSource = currentBuffer;
   }
   return { sampleRate };
@@ -3445,7 +3544,8 @@ function updatePlaybackButtons(state = {}) {
     replayButton.disabled = info.busy;
     playbackSeek.disabled = info.busy;
     updateSeekPosition();
-    for (const button of [exportMmlButton, exportMidiButton, exportWavButton, exportSnapshotTfiButton,
+    exportWavButton.disabled = wavExportBusy;
+    for (const button of [exportMmlButton, exportMidiButton, exportSnapshotTfiButton,
       exportSnapshotVgiButton, exportSnapshotButton, exportAllTfiButton, exportAllVgiButton,
       exportAllOpmButton, exportOpmButton, exportLilyPondButton, document.getElementById('exportMusicSheetButton')]) button.disabled = true;
     exportParseInfoButton.disabled = !lastParseInfo;
@@ -4065,7 +4165,8 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
   const moduleAt = performance.now();
   if (isSid && file.size > sidModule.PSID_MAX_FILE_BYTES) throw new Error('SID exceeds the maximum C64 program size.');
   progress('Reading');
-  const rawBuffer = file.consoleEntry ? null : await file.arrayBuffer();
+  const isNsfe = /\.nsfe$/i.test(file.name);
+  const rawBuffer = file.consoleEntry || isNsfe ? null : await file.arrayBuffer();
   const fileAt = performance.now();
   progress('Analyzing');
   // Give the indicator a paint opportunity before synchronous parsing of large tracks.
@@ -4140,6 +4241,8 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
           connectOutput:rewireAudioGraph,
           releaseOutput:releaseSongOutput,
         });
+        mixerUi.load({chips:[{id:songPlayer.mixerId}]});
+        songPlayer.setChipMix(audioPreferences.getChip(songPlayer.mixerId));
         renderMonitorToggles();
         operatorInfoTab.disabled = false;
         detectedChipsOutput.textContent = songPlayer.description;
@@ -4167,6 +4270,8 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
     currentChipKind = 'snes'; noteishHeader = {}; currentHasPcm = false;
     try {
       const parsed = await spcView.load(new Uint8Array(rawBuffer), file.name);
+      mixerUi.load({chips:[{id:'spc'}]});
+      spcView.setChipMix(audioPreferences.getChip('spc'));
       const info = spcView.state;
       spcScoreSource=new Uint8Array(rawBuffer);
       spcNoteish.load(new Uint8Array(rawBuffer),{durationSeconds:Math.min(120,info.durationSeconds)});
@@ -4196,7 +4301,26 @@ async function loadTrackFile(file, preserveEditor, requestedAt, progress) {
   let buffer;
   let sourceHeader = null;
   try {
-    if (/\.hes$/i.test(file.name)) {
+    if (/\.gbs$/i.test(file.name)) {
+      progress('Tracing Game Boy APU writes for');
+      const bytes = new Uint8Array(rawBuffer);
+      const track = file.entry?.id ?? readGbsHeader(bytes).first;
+      const seconds = file.entry?.seconds;
+      ({buffer,sourceHeader} = await prepareDriverTrace(new URL('./gbs/worker.js',import.meta.url),
+        'GBS',rawBuffer,track,seconds ?? 5,seconds ? file.entry.fadeSeconds : 0));
+      if (seconds == null) {
+        registerContinuousDriver(buffer, () => createGbsDriver(bytes,track));
+        sourceHeader = {format:'GBS',track,untimed:true,analysisPreviewSeconds:5};
+      }
+    } else if (/\.nsfe?$/i.test(file.name)) {
+      progress('Tracing NES APU writes for');
+      const nsfe = isNsfe ? await loadNsfe(file.source ?? file) : null;
+      const data = nsfe?.nsf ?? rawBuffer;
+      const entry = file.entry ?? nsfe?.entries[0];
+      const track = entry?.id ?? readNsfHeader(new Uint8Array(data)).first;
+      ({buffer,sourceHeader} = await prepareNsf(data,track,entry?.seconds,entry?.fadeSeconds,nsfe?.banked));
+      if (nsfe) sourceHeader.format = 'NSFe';
+    } else if (/\.hes$/i.test(file.name)) {
       progress('Tracing HuC6280 PSG writes for');
       const source = file.source ?? file;
       const listed = file.listed;
@@ -4534,6 +4658,17 @@ function renderPlaylist() {
     button.type = "button";
     button.textContent = file.playlistLabel ?? file.name;
     button.title = `Play ${file.webkitRelativePath || file.name}`;
+    if (file.playlistSeconds !== undefined) {
+      const seconds = Math.ceil(file.playlistSeconds);
+      const untimed = seconds === Infinity;
+      const duration = document.createElement("small");
+      duration.className = "playlist-duration";
+      duration.textContent = untimed ? "∞" : Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2,"0");
+      duration.title = untimed ? "Plays until stopped" : "Total duration including fade";
+      button.className = "playlist-timed-row";
+      button.setAttribute("aria-label", file.playlistLabel + ", " + (untimed ? duration.title : duration.textContent));
+      button.appendChild(duration);
+    }
     button.setAttribute("aria-current", index === playlistIndex ? "true" : "false");
     button.addEventListener("click", () => selectPlaylistTrack(index, true));
     row.appendChild(button);
@@ -4601,7 +4736,7 @@ function releaseSongOutput(context) {
   if (masterBoost?.context === context) {masterBoost.disconnect(); masterBoost = null;}
 }
 function hasConsoleSoundChipView() {
-  return Boolean(songPlayer?.watchVoice || ['SCSP','SPU','SID','NDS'].includes(songPlayer?.chip));
+  return Boolean(songPlayer?.watchVoice || ['SCSP','SPU','SID','NDS','GBA'].includes(songPlayer?.chip));
 }
 function loadConsoleModule() {return import('./console_songs.js?v=slots-1');}
 
@@ -4613,11 +4748,15 @@ async function prepareConsoleTrack(song) {
     onEnded:() => {if (songPlayer === track) void advancePlaylist();},
   });
   songPlayer = track;
+  if (track.mixerId) {
+    mixerUi.load({chips:[{id:track.mixerId}]});
+    track.setChipMix(audioPreferences.getChip(track.mixerId));
+  }
   vsuInstruments.setExportTrack(track.timelinePlan ? track : null, song.path);
   currentChipKind = track.chip.toLowerCase();
   loopCheckbox.disabled = true;
   detectedChipsOutput.hidden = false;
-  detectedChipsOutput.textContent = track.chip+' · '+song.format+' · '+track.channelCount+' CH' + (track.chip === 'SCSP' ? ' · ● Key On' : '');
+  detectedChipsOutput.textContent = track.chip+' · '+song.format+(track.channelCount ? ' · '+track.channelCount+' CH' : '') + (track.chip === 'SCSP' ? ' · ● Key On' : '');
   if (track.loadedFiles?.length) metadataOutput.textContent = [song.title,...track.loadedFiles].filter(Boolean).join(' · ');
   renderMonitorToggles();
   if (!isLibraryOrSettingTab()) setOutputTab('parsed-output');
@@ -4625,16 +4764,41 @@ async function prepareConsoleTrack(song) {
 }
 
 document.getElementById('consoleFolder').onchange = event => {
-  const files = Array.from(event.target.files).filter(file => /\.(sid|2sf|mini2sf|2sflib|ssf|minissf|ssflib|psf|minipsf|psf1?lib|vgm|vgz|s98|gym|hes|m3u|spc)$/i.test(file.name));
+  const files = Array.from(event.target.files).filter(file => /\.(sid|gsf|minigsf|gsflib|2sf|mini2sf|2sflib|ssf|minissf|ssflib|psf|minipsf|psf1?lib|zip|vgm|vgz|s98|gym|gbs|nsfe?|hes|m3u|spc)$/i.test(file.name));
   event.target.value = '';
   if (files.length) void importPlaylistFiles(files);
 };
 
-function importPlaylistFiles(files) {
+let importRequest = 0;
+
+async function importPlaylistFiles(selection) {
+  const request = ++importRequest;
   const requestedAt = performance.now();
-  files = Array.from(files);
-  const tracks = files.filter(file => /\.(vgm|vgz|s98|gym|hes|spc|sid)$/i.test(file.name));
-  for (const [members, playable] of [[/\.(2sf|mini2sf|2sflib)$/i,/\.(2sf|mini2sf)$/i],
+  const files = [];
+  const errors = [];
+  for (const [index, file] of Array.from(selection).entries()) {
+    if (!/\.zip$/i.test(file.name)) {
+      files.push(file);
+      continue;
+    }
+    setStatus('Opening ' + file.name + '…');
+    try {
+      const {openMusicArchive} = await import('./archive_import.js');
+      const members = await openMusicArchive(file, index);
+      for (const member of members) files.push(member);
+    } catch (error) {
+      errors.push(file.name + ' · ' + error.message);
+    }
+    if (request !== importRequest) return;
+  }
+  if (files.length) await importExpandedPlaylist(files, requestedAt);
+  if (errors.length && request === importRequest) setStatus(errors.join(' / '));
+}
+
+function importExpandedPlaylist(files, requestedAt) {
+  const tracks = files.filter(file => /\.(vgm|vgz|s98|gym|gbs|nsfe?|hes|spc|sid)$/i.test(file.name));
+  for (const [members, playable] of [[/\.(gsf|minigsf|gsflib)$/i,/\.(gsf|minigsf)$/i],
+      [/\.(2sf|mini2sf|2sflib)$/i,/\.(2sf|mini2sf)$/i],
       [/\.(ssf|minissf|ssflib)$/i,/\.(ssf|minissf)$/i],
       [/\.(psf|minipsf|psf1?lib)$/i,/\.(psf|minipsf)$/i]]) {
     const set = files.filter(file => members.test(file.name));
@@ -4669,27 +4833,49 @@ function importPlaylistFiles(files) {
   }
   return queuePlaylistTask(async () => {
     const rejected = [];
-    if (tracks.some(file => /\.hes$/i.test(file.name))) {
+    if (tracks.some(file => /\.(hes|gbs|nsfe?)$/i.test(file.name))) {
       const lists = await readHesPlaylists(files, tracks);
       if (revision !== playlistRevision) return;
+      const rows = [];
+      for (const file of expandHesPlaylist(tracks, lists)) {
+        if (/\.nsfe$/i.test(file.name)) {
+          try {
+            const nsfe = await loadNsfe(file);
+            for (const entry of nsfe.entries) {
+              rows.push(hesPlaylistRow(file, entry, nsfe.entries));
+            }
+          } catch {rows.push(file);} // Selecting the original file reports the parser error.
+          continue;
+        }
+        if (!/\.(nsf|gbs)$/i.test(file.name)) {rows.push(file);continue;}
+        try {
+          const headerBytes = await (file.slice?.(0,128) ?? file).arrayBuffer();
+          const readHeader = /\.gbs$/i.test(file.name) ? readGbsHeader : readNsfHeader;
+          const {count,first} = readHeader(new Uint8Array(headerBytes));
+          const entries = lists.get(file)?.filter(e=>e.id<=count);
+          const order = entries?.length ? entries : Array.from({length:count},(_,i)=>({id:(first-1+i)%count+1}));
+          for (const entry of order) rows.push(hesPlaylistRow(file,entry,entries));
+        } catch {rows.push(file);} // Selecting an unsupported file reports its header error.
+      }
+      if (revision !== playlistRevision) return;
       playlistFiles.length = 0;
-      for (const row of expandHesPlaylist(tracks, lists)) playlistFiles.push(row);
+      for (const row of rows) playlistFiles.push(row);
       renderPlaylist();
     } else if (!tracks.length && files.some(file => /\.m3u$/i.test(file.name))) {
-      setStatus('Select the HES file and its M3U track list together.');
+      setStatus('Select the HES, NSF or GBS file and its M3U track list together.');
     }
     for (const file of files) {
       if (/^yrw801\.(rom|bin)$/i.test(file.name)) {
         await loadRomFile(file, handleYmf278bRomFile);
       } else if (/\.bin$/i.test(file.name)) {
         await loadRomFile(file, handleYm2608RomFile);
-      } else if (!/\.(vgm|vgz|s98|gym|hes|m3u|spc|sid|2sf|mini2sf|2sflib|ssf|minissf|ssflib|psf|minipsf|psf1?lib)$/i.test(file.name)) {
+      } else if (!/\.(vgm|vgz|s98|gym|gbs|nsfe?|hes|m3u|spc|sid|gsf|minigsf|gsflib|2sf|mini2sf|2sflib|ssf|minissf|ssflib|psf|minipsf|psf1?lib)$/i.test(file.name)) {
         rejected.push(file.name);
       }
     }
     if (tracks.length) await loadPlaylistTrack(0, false, revision, requestedAt);
-    if (!tracks.length && files.some(file => /\.(2sflib|ssflib|psf1?lib)$/i.test(file.name))) setStatus('Choose a song together with its library files.');
-    if (rejected.length) setStatus(`Unsupported files: ${rejected.join(", ")}. Import VGM, VGZ, S98, GYM, HES, SPC, SID, SSF/miniSSF, PSF1/miniPSF, 2SF/mini2SF, yrw801.rom or a YM2608 ROM .bin file.`);
+    if (!tracks.length && files.some(file => /\.(gsflib|2sflib|ssflib|psf1?lib)$/i.test(file.name))) setStatus('Choose a song together with its library files.');
+    if (rejected.length) setStatus(`Unsupported files: ${rejected.join(", ")}. Import VGM, VGZ, S98, GYM, HES, NSF/NSFe, GBS, SPC, SID, SSF/miniSSF, PSF1/miniPSF, GSF/miniGSF, 2SF/mini2SF, yrw801.rom or a YM2608 ROM .bin file.`);
   });
 }
 
@@ -5329,8 +5515,15 @@ function configureChipMonitorTabs(vgm) {
     cursorMonitors.push(mountPocketMonitor(root,currentBuffer));
     add('T6W28',root);
     const dac=document.createElement('section');
-    cursorMonitors.push(mountPocketDac(dac,vgm.header));
-    add('DAC',dac);
+    let dacTab;
+    const monitor = mountPocketDac(dac, vgm.header, root, () => {
+      if (!root.isConnected) return;
+      if (!dacTab) {
+        cursorMonitors.push(monitor);
+        dacTab = add('DAC', dac);
+      }
+      dacTab.click();
+    });
   }
   if (kind === 'wonderswan' && has('wonderswan') && !(noteishHeader.wonderswanClock & 0xc0000000)) {
     const root = document.createElement('section');
@@ -5694,11 +5887,14 @@ function setOutputTab(tabName) {
     const state = songPlayer.read();
     scspSlotView.update(state.slotRegisters,state.keyOnMask,state.slotWaves);
   }
+  gbaVoicePanel.hidden = !(isOperatorInfo && songPlayer?.chip === 'GBA');
+  refreshGbaVoices();
   dsVoicePanel.hidden = !(isOperatorInfo && songPlayer?.chip === 'NDS');
   refreshDsVoices();
   sidVoicePanel.hidden = !(isOperatorInfo && songPlayer?.chip === 'SID');
   refreshSidVoice();
   spuVoicePanel.hidden = !(isOperatorInfo && songPlayer?.chip === 'SPU');
+  if (spuVoicePanel.hidden) spuVoiceView.stopAudition();
   if (songPlayer?.chip === 'SPU') syncSpuWaveforms();
   if (!spuVoicePanel.hidden) {
     const state = songPlayer.read().liveState;
@@ -5706,10 +5902,10 @@ function setOutputTab(tabName) {
   }
   vsuVoicePanel.hidden = !(isOperatorInfo && songPlayer?.watchVoice);
   vsuVoiceView.show(songPlayer?.watchVoice ? songPlayer : null);
-  operatorInfoPanel.hidden = !isOperatorInfo || spcView.active || !vsuVoicePanel.hidden || !scspSlotPanel.hidden || !spuVoicePanel.hidden || !sidVoicePanel.hidden || !dsVoicePanel.hidden;
+  operatorInfoPanel.hidden = !isOperatorInfo || spcView.active || !vsuVoicePanel.hidden || !scspSlotPanel.hidden || !spuVoicePanel.hidden || !sidVoicePanel.hidden || !dsVoicePanel.hidden || !gbaVoicePanel.hidden;
   const spcVoiceVisible = isOperatorInfo && spcView.active;
   document.getElementById('spcVoicePanel').hidden = !spcVoiceVisible;
-  operatorInfoTab.setAttribute('aria-controls', spcView.active ? 'spcVoicePanel' : songPlayer?.watchVoice ? 'vsuVoicePanel' : songPlayer?.chip === 'SCSP' ? 'scspSlotPanel' : songPlayer?.chip === 'SPU' ? 'spuVoicePanel' : songPlayer?.chip === 'NDS' ? 'dsVoicePanel' : songPlayer?.chip === 'SID' ? 'sidVoicePanel' : 'operatorInfoPanel');
+  operatorInfoTab.setAttribute('aria-controls', spcView.active ? 'spcVoicePanel' : songPlayer?.watchVoice ? 'vsuVoicePanel' : songPlayer?.chip === 'SCSP' ? 'scspSlotPanel' : songPlayer?.chip === 'SPU' ? 'spuVoicePanel' : songPlayer?.chip === 'NDS' ? 'dsVoicePanel' : songPlayer?.chip === 'GBA' ? 'gbaVoicePanel' : songPlayer?.chip === 'SID' ? 'sidVoicePanel' : 'operatorInfoPanel');
   spcView.setVoiceVisible(spcVoiceVisible);
   if (isOperatorInfo) requestChannelMonitorRender();
   parsedOutputPanel.hidden = tabName !== "parsed-output";
@@ -6007,7 +6203,7 @@ async function renderCurrentVgmWav(maxSeconds,onProgress) {
   player.stop();
   player.setLoopEnabled(loopCheckbox.checked);
   player.play();
-  const hesDuration = lastParseInfo?.sourceHeader?.format === 'HES' ? lastParseInfo.sourceHeader.captureSeconds : null;
+  const hesDuration = ['HES','NSF','NSFe','GBS'].includes(lastParseInfo?.sourceHeader?.format) ? lastParseInfo.sourceHeader.captureSeconds : null;
   if (hesDuration && !loopCheckbox.checked) maxSeconds = Math.min(maxSeconds, hesDuration);
   const result = await renderVgmToWav(player,{sourceHeader:lastParseInfo?.sourceHeader,outputGain:Math.max(1,masterVolume/3.8),maxSeconds,onProgress});
   player.stop();
@@ -6015,7 +6211,7 @@ async function renderCurrentVgmWav(maxSeconds,onProgress) {
 }
 
 exportWavButton.addEventListener("click", () => {
-  wavSong = songPlayer?.exportWav ? songPlayer : null;
+  wavSong = spcView.active ? spcView : songPlayer?.exportWav ? songPlayer : null;
   if (!currentBuffer && !wavSong) return;
   wavFilename = lastLoadedFileName;
   const help = document.getElementById('wavMaxSecondsHelp');
@@ -6038,7 +6234,7 @@ exportWavButton.addEventListener("click", () => {
       // VGM sample counts are always in 44100Hz-reference units regardless of
       // the engine's actual output rate. Add slack for release tails / a
       // margin beyond one loop pass rather than guessing a fixed number.
-      const hes = lastParseInfo?.sourceHeader?.format === 'HES';
+      const hes = ['HES','NSF','NSFe','GBS'].includes(lastParseInfo?.sourceHeader?.format);
       const seconds = hes ? Math.min(600, Math.ceil(totalSamples / 44100)) : Math.ceil(totalSamples / 44100) + 30;
       wavMaxSecondsInput.max = String(Math.max(600, seconds));
       wavMaxSecondsInput.value = String(seconds);

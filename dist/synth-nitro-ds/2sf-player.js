@@ -33,8 +33,8 @@ function patchSnapshot(row, { channel, mask, control, timer }) {
 	if (timer !== KEEP_TIMER) row[base + 2] = (row[base + 2] & 0xffff0000) | timer;
 }
 
-function openWorker() {
-	const worker = new Worker(new URL('./2sf-worker.js?v=wave-2', import.meta.url), { type: 'module' });
+function openWorker(url = new URL('./2sf-worker.js?v=wave-2', import.meta.url)) {
+	const worker = new Worker(url, { type: 'module' });
 	let pending = null, id = 0, closed = false;
 	function close(error = new DOMException('Playback stopped', 'AbortError')) {
 		if (closed) return;
@@ -80,9 +80,9 @@ function openWorker() {
 
 // The preview owns its output context. Suspending it retains queued PCM and
 // freezes the audio clock while the Worker and its emulated DS remain alive.
-export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdle = false }) {
+export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdle = false, workerUrl, mixerId = 'nds' }) {
 	const mixer = new SoundChipMixer();
-	let muteMask = 0;
+	let muteMask = 0, captureWaves = false;
 	let audio, master, analyser, volume = 0.7;
 	let current = null, pending = null, last = null;
 	let switching = false;
@@ -101,14 +101,17 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 
 	// An AudioBufferSource can finish rendering before the output device plays
 	// its last samples. Keep a small timeline separate from the source nodes.
-	function snapshotAt(session, time) {
-		let frame = -1;
+	function blockAt(session, time) {
 		for (let index = session.timeline.length - 1; index >= 0; index--) {
 			const block = session.timeline[index];
 			if (time < block.start) continue;
-			frame = block.frame + Math.min(block.frames - 1, Math.floor((time - block.start) * RATE));
-			break;
+			return block;
 		}
+	}
+	function snapshotAt(session, time) {
+		const block = blockAt(session, time);
+		if (!block) return null;
+		const frame = block.frame + Math.min(block.frames - 1, Math.floor((time - block.start) * RATE));
 		return session.snapshots.findLast(row => row[0] <= frame) ?? null;
 	}
 
@@ -234,7 +237,7 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 		master.gain.value = volume;
 		analyser = audio.createAnalyser();
 		analyser.fftSize = 2048;
-		mixer.connect('nds', 'nds', master, analyser);
+		mixer.connect(mixerId, mixerId, master, analyser);
 		if (connectOutput) connectOutput(analyser);
 		else analyser.connect(audio.destination);
 	}
@@ -266,7 +269,7 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 		notify();
 	}
 
-	function schedule(session, { left, right, snapshots, ended }) {
+	function schedule(session, { left, right, snapshots, levels, waves, ended }) {
 		const buffer = audio.createBuffer(2, left.length, RATE);
 		buffer.copyToChannel(left, 0);
 		buffer.copyToChannel(right, 1);
@@ -276,8 +279,8 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 		const start = Math.max(session.next, audio.currentTime);
 		const block = { node, start, frames: buffer.length };
 		session.nodes.add(block);
-		if (session.monitorSupported) {
-			session.timeline.push({ start, frames: block.frames, frame: session.scheduledFrames });
+		if (levels || session.monitorSupported) {
+			session.timeline.push({ start, frames: block.frames, frame: session.scheduledFrames, levels, waves });
 			if (session.timeline.length > MONITOR_BLOCK_LIMIT) session.timeline.shift();
 			for (let offset = 0; offset < (snapshots?.length ?? 0); offset += TWO_SF_SNAPSHOT_WORDS) {
 				session.snapshots.push(snapshots.subarray(offset, offset + TWO_SF_SNAPSHOT_WORDS));
@@ -302,7 +305,7 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 		session.filling = true;
 		try {
 			while (!session.ended && session.phase === 'playing' && session.next - audio.currentTime < BUFFER_SECONDS) {
-				const block = await requestInOrder(session, () => session.worker.ask('render', { muteMask }));
+				const block = await requestInOrder(session, () => session.worker.ask('render', { muteMask, captureWaves }));
 				if (current !== session) return;
 				schedule(session, block);
 			}
@@ -321,7 +324,7 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 		pending = null;
 		let worker;
 		try {
-			worker = openWorker();
+			worker = openWorker(workerUrl);
 		} catch (error) {
 			onError(error);
 			notify();
@@ -362,7 +365,7 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 			}
 			const blocks = [];
 			for (let index = 0; index < 4; index++) {
-				const block = await worker.ask('render', { muteMask });
+				const block = await worker.ask('render', { muteMask, captureWaves });
 				blocks.push(block);
 				if (block.ended) break;
 			}
@@ -379,6 +382,8 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 			for (const block of blocks) schedule(session, block);
 			if (paused) {
 				session.phase = 'paused';
+				session.pausedTime = session.timeline[0]?.start;
+				session.pausedLevels = session.timeline[0]?.levels;
 				session.pausedSnapshot = snapshotAt(session, session.timeline[0]?.start) ?? session.pausedSnapshot;
 			}
 			notify();
@@ -401,7 +406,10 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 		notify();
 		try {
 			if (session.phase === 'playing') {
-				const row = snapshotAt(session, monitorTime());
+				const time = monitorTime();
+				session.pausedTime = time;
+				session.pausedLevels = blockAt(session, time)?.levels;
+				const row = snapshotAt(session, time);
 				session.pausedSnapshot = withChannelEdits(session, row)?.slice() ?? null;
 				session.phase = 'paused';
 				clearTimeout(session.timer);
@@ -432,6 +440,26 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 	}
 
 	return {
+		setWaveCapture(enabled) { captureWaves = enabled; },
+		readDirectSoundWaves() {
+			if (!current || !captureWaves) return null;
+			const time = current.phase === 'paused' ? current.pausedTime : monitorTime();
+			const block = blockAt(current,time);
+			if (!block?.waves) return null;
+			const end = block.frame + Math.min(block.frames, 1 + Math.floor((time-block.start)*RATE));
+			const start = end - 4800;
+			const samples = new Int8Array(4800*2);
+			for (const row of current.timeline) {
+				const first = Math.max(row.frame,start), last = Math.min(row.frame+row.frames,end);
+				if (row.waves && first < last)
+					samples.set(row.waves.subarray(2*(first-row.frame),2*(last-row.frame)),2*(first-start));
+			}
+			return samples;
+		},
+		getLevels() {
+			if (!current) return null;
+			return current.phase === 'paused' ? current.pausedLevels : blockAt(current, monitorTime())?.levels;
+		},
 		getState, getMonitorState, readPausedSample, readLiveWaveform, editChannel, play, togglePause, stop,
 		matches(path, files) { return current?.path === path && current.files === files; },
 		setMuteMask(mask) { muteMask = mask & 0xffff; },
@@ -440,7 +468,7 @@ export function createTwoSfPlayer({ onChange, onError, connectOutput, captureIdl
 			master?.gain.setTargetAtTime(value, audio.currentTime, 0.008);
 		},
 		setOutputMix(settings) {
-			mixer.set('nds', settings);
+			mixer.set(mixerId, settings);
 		},
 		dispose() {
 			stop();
