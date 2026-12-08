@@ -1,20 +1,26 @@
 import {ym2151Routing} from './playground/playground_ym2151_voice_panel.js';
 import {createOperatorEnvelopeView} from './synth/synth_operator_envelope.js';
 
+import {createChannelOverview} from './synth/synth_channel_overview.js';
+
 const routes = [
-  'ALGO 0 OP1 → OP2 → OP3 → OP4 → OUT',
-  'ALGO 1 (OP1 + OP2) → OP3 → OP4 → OUT',
-  'ALGO 2 (OP1 + (OP2 → OP3)) → OP4 → OUT',
-  'ALGO 3 ((OP1 → OP2) + OP3) → OP4 → OUT',
-  'ALGO 4 (OP1 → OP2) + (OP3 → OP4) → OUT',
-  'ALGO 5 (OP1 → OP2) + (OP1 → OP3) + (OP1 → OP4) → OUT',
-  'ALGO 6 (OP1 → OP2) + OP3 + OP4 → OUT',
-  'ALGO 7 OP1 + OP2 + OP3 + OP4 → OUT',
+  'OP1 → OP2 → OP3 → OP4 → OUT',
+  '(OP1 + OP2) → OP3 → OP4 → OUT',
+  '(OP1 + (OP2 → OP3)) → OP4 → OUT',
+  '((OP1 → OP2) + OP3) → OP4 → OUT',
+  '(OP1 → OP2) + (OP3 → OP4) → OUT',
+  '(OP1 → OP2) + (OP1 → OP3) + (OP1 → OP4) → OUT',
+  '(OP1 → OP2) + OP3 + OP4 → OUT',
+  'OP1 + OP2 + OP3 + OP4 → OUT',
 ];
 
 // Bits 0–3 identify the operators mixed directly into the channel output.
 const carrierMasks = [8, 8, 8, 8, 10, 14, 14, 15];
 const parameters = ['dt', 'multi', 'tl', 'rs', 'ar', 'am', 'd1r', 'd2r', 'sl', 'rr', 'ssg'];
+
+function operatorPitch(channel, index) {
+  return index < 3 && (channel.specialMode || channel.csm) ? channel.specialFrequencies[index+1] : channel;
+}
 
 export function mountFm2612VoiceView(root, openInstrument) {
   const selector = root.querySelector('[data-fm-channels]');
@@ -39,6 +45,38 @@ export function mountFm2612VoiceView(root, openInstrument) {
   }
   let channels = [];
   let chip;
+  const overview = root.querySelector('.fm-overview');
+  const overviewLabel = root.querySelector('[data-fm-overview-toggle]');
+  const toggle = overviewLabel.querySelector('input');
+  const renderOverview = createChannelOverview(overview, routes);
+  let dacFigure;
+  function updateOverview() {
+    overviewLabel.hidden = chip !== 'ym2612' && chip !== 'ym3438';
+    overview.hidden = overviewLabel.hidden || !toggle.checked;
+    if (overview.hidden || !channels.length || root.closest('[hidden]')) return;
+    renderOverview('ym2612', {
+      csmEnabled: channels[2]?.csm,
+      dacEnabled: channels[5]?.dacEnabled,
+      channels: channels.map((ch,i) => ({
+        gate: ch.keyOn, writtenKeyMask: ch.keyMask, block: ch.block, fnum: ch.fnum,
+        operatorPitches: i === 2 && (ch.specialMode || ch.csm) ? [0,1,2,3].map(op => operatorPitch(ch, op)) : null,
+        preset: {
+          algorithm: ch.algorithm, feedback: ch.feedback,
+          pan: {left: ch.panLeft, right: ch.panRight},
+          // Analyzer updates the operator registers in place between snapshots.
+          operators: {...ch.operators},
+        },
+      })),
+    });
+    if (!dacFigure && chip === 'ym2612') {
+      dacFigure = document.createElement('figure');
+      dacFigure.className = 'overview-dac';
+      dacFigure.hidden = true;
+      dacFigure.innerHTML = '<figcaption>DAC · last 100 ms</figcaption><canvas width="384" height="64" aria-label="CH6 DAC waveform overview"></canvas>';
+      overview.querySelector('[aria-label="CH6"]').append(dacFigure);
+    }
+  }
+  toggle.onchange = updateOverview;
   let previousChannel;
   function paint(node, value, highlight) {
     const text = String(value);
@@ -86,7 +124,7 @@ export function mountFm2612VoiceView(root, openInstrument) {
       button.classList.toggle('is-key-on', Boolean(ch?.keyOn));
       button.title = ch?.keyOn ? 'Key on' : 'Key off';
     }
-    paint(routing, routes[channel.algorithm], highlight);
+    paint(routing, `ALGO ${channel.algorithm} ${routes[channel.algorithm]}`, highlight);
     paint(feedback, 'Feedback ' + channel.feedback, highlight);
     const stereo = chip !== 'ym2203';
     const dacChannel = ['ym2612','ym3438'].includes(chip) && index === 5;
@@ -112,7 +150,7 @@ export function mountFm2612VoiceView(root, openInstrument) {
     const carriers = carrierMasks[channel.algorithm];
     for (const [i, cells] of rows.entries()) {
       const op = channel.operators[i+1];
-      const pitch = i < 3 && (channel.specialMode || channel.csm) ? channel.specialFrequencies[i+1] : channel;
+      const pitch = operatorPitch(channel, i);
       const opValues = [...parameters.map(key => op[key]), channel.keyMask & (1 << i) ? 'On' : 'Off',
         carriers & (1 << i) ? 'Carrier' : 'Modulator', pitch.block, pitch.fnum];
       cells.forEach((cell,j) => {
@@ -120,6 +158,7 @@ export function mountFm2612VoiceView(root, openInstrument) {
         if (!cell.hidden) paint(cell, opValues[j], highlight);
       });
     }
+    updateOverview();
     view.invalidate();
   }
   open.onclick = () => {if (channels[index] && !open.disabled) openInstrument(channels[index]);};
