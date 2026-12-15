@@ -333,10 +333,10 @@ export class Ym2612VGM {
    */
   // Playback-only state; clone the whole graph at once to retain bank/stream aliases.
   savePlaybackState() {
-    return structuredClone(Object.fromEntries(PARSER_STATE_KEYS.map(key => [key, this[key]])));
+    return cloneVgmState(Object.fromEntries(PARSER_STATE_KEYS.map(key => [key, this[key]])));
   }
   loadPlaybackState(state) {
-    const copy = structuredClone(state);
+    const copy = cloneVgmState(state);
     for (const key of PARSER_STATE_KEYS) this[key] = copy[key];
   }
 
@@ -513,6 +513,12 @@ export class Ym2612VGM {
    * @returns {Ym2612VgmEvent}
    */
   step() {
+    let event;
+    do {event=this.readCommand();} while (event===undefined);
+    return event;
+  }
+
+  readCommand() {
     if (this.ended) {
       return { type: "end" };
     }
@@ -815,7 +821,7 @@ export class Ym2612VGM {
         if ((dataType === 1 || dataType === 2) && rawSize >>> 31) {
           this.#warn("Skipping data for unsupported second " + (dataType === 1 ? "RF5C68" : "RF5C164") + " chip");
           this.position += 7 + size;
-          return this.step();
+          return;
         }
         if ([0x84, 0x87, 0x88].includes(dataType)) {
           if (size < 8) throw new Error('Invalid OPL sample block header');
@@ -888,7 +894,7 @@ export class Ym2612VGM {
         }
         this.#storeDataBlock(dataType, this.position + 7, size);
         this.position += 7 + size;
-        return this.step();
+        return;
       }
       case 0x61: {
         this.#ensureAvailable(3);
@@ -928,7 +934,7 @@ export class Ym2612VGM {
       }
       this.#storePcmRamWrite(this.position);
       this.position += 12;
-      return this.step();
+      return;
     }
 
     if (command >= 0x70 && command <= 0x7f) {
@@ -944,14 +950,14 @@ export class Ym2612VGM {
 
     if (command >= 0x90 && command <= 0x95) {
       this.#handleDacStreamCommand(command);
-      return this.step();
+      return;
     }
 
     if (command === 0xe0) {
       this.#ensureAvailable(5);
       this.dataBankCursor = readUint32LE(this.view, this.position + 1);
       this.position += 5;
-      return this.step();
+      return;
     }
 
     const ignoredLength = ignoredCommandLength(command);
@@ -959,7 +965,7 @@ export class Ym2612VGM {
       this.#ensureAvailable(ignoredLength);
       this.#warn(`Skipping known unsupported VGM command ${formatHexNumber(command)} (${ignoredLength} bytes)`);
       this.position += ignoredLength;
-      return this.step();
+      return;
     }
 
     throw new Error(`Unsupported VGM command 0x${command.toString(16).padStart(2, "0")}`);
@@ -1159,11 +1165,12 @@ export class Ym2612VGM {
       return event;
     }
     if (event.type === "okim6258-write") {
-      if (event.chipIndex) this.#warn("Skipping unsupported second OKIM6258 chip");
-      else if (!targets.okim6258) this.#warn("OKIM6258 playback target unavailable; ADPCM audio omitted");
+      const target = event.chipIndex ? targets.resolveChip?.('okim6258',1) : targets.okim6258;
+      if (event.chipIndex && !target) this.#warn("Skipping unsupported second OKIM6258 chip");
+      else if (!target) this.#warn("OKIM6258 playback target unavailable; ADPCM audio omitted");
       else {
         if (event.register === 0 && (event.value & 4)) this.#warn("OKIM6258 recording is not supported");
-        targets.okim6258.writeRegister(event.register,event.value);
+        target.writeRegister(event.register,event.value);
       }
       return event;
     }
@@ -1514,7 +1521,7 @@ export class Ym2612VGM {
       const stream = this.#streamState(this.bytes[this.position + 1]);
       stream.chipType = this.bytes[this.position + 2];
       // POKEY and WonderSwan resolve their second instances independently.
-      stream.disabled = !(stream.chipType === 0x82 && (this.header.ym2612Clock & 0x40000000)) && ![0x00, 0x02, 0x11, 0x17, 0x1b, 0x1e, 0x9e, 0x21, 0xa1].includes(stream.chipType);
+      stream.disabled = !(stream.chipType === 0x82 && (this.header.ym2612Clock & 0x40000000)) && ![0x00, 0x02, 0x11, 0x17, 0x97, 0x1b, 0x1e, 0x9e, 0x21, 0xa1].includes(stream.chipType);
       stream.active = false;
       if (stream.disabled) {
         const names = {0x00:'PSG',0x01:'YM2413',0x02:'YM2612',0x03:'YM2151',0x09:'YM3812',0x0a:'YM3526',0x0b:'Y8950',0x0c:'YMF262',0x0d:'YMF278B',0x10:'RF5C164',0x11:'PWM',0x12:'AY',0x17:'OKIM6258',0x18:'OKIM6295',0x1b:'HuC6280',0x1e:'POKEY'};
@@ -1606,7 +1613,7 @@ export class Ym2612VGM {
    * @returns {void}
    */
   #startStream(stream, data, start, mode, length) {
-    if (stream.disabled || ![0x00, 0x02, 0x82, 0x11, 0x17, 0x1b, 0x1e, 0x9e, 0x21, 0xa1].includes(stream.chipType)) { stream.active = false; return; }
+    if (stream.disabled || ![0x00, 0x02, 0x82, 0x11, 0x17, 0x97, 0x1b, 0x1e, 0x9e, 0x21, 0xa1].includes(stream.chipType)) { stream.active = false; return; }
     if ((stream.chipType & 0x7f) === 0x11) {
       if (start === 0xffffffff) start = stream.pwmStart || 0;
       stream.pwmStart = start;
@@ -1787,9 +1794,10 @@ export class Ym2612VGM {
     } else if (stream.chipType === 0x1b) {
       if (!targets.huc6280?.writeStream) {stream.active=false;this.#warn("HuC6280 stream requires a playback target");return;}
       targets.huc6280.writeStream(stream.port,stream.register,value);
-    } else if (stream.chipType === 0x17) {
-      if (!targets.okim6258) {stream.active=false;this.#warn("OKIM6258 stream requires a playback target");return;}
-      targets.okim6258.writeRegister(stream.register,value);
+    } else if ((stream.chipType & 0x7f) === 0x17) {
+      const target = stream.chipType & 0x80 ? targets.resolveChip?.('okim6258',1) : targets.okim6258;
+      if (!target) {stream.active=false;this.#warn("OKIM6258 stream requires a playback target");return;}
+      target.writeRegister(stream.register,value);
     } else if (stream.chipType === 0) {
       if (typeof targets.psg?.write !== 'function') {
         stream.active = false;
@@ -1880,8 +1888,16 @@ export class Ym2612VGM {
       blocks.push(data);
       this.bankBlocks.set(bankId, blocks);
       const old = this.dataBanks.get(bankId) || new Uint8Array();
-      const joined = new Uint8Array(old.length + data.length);
-      joined.set(old); joined.set(data, old.length);
+      const length = old.length + data.length;
+      let buffer = old.buffer;
+      if (length > buffer.byteLength) {
+        const storage = new Uint8Array(Math.max(length, old.length * 2));
+        storage.set(old);
+        buffer = storage.buffer;
+      }
+      // Streams and checkpoint readers must only see the bytes loaded so far.
+      const joined = new Uint8Array(buffer, 0, length);
+      joined.set(data, old.length);
       this.dataBanks.set(bankId, joined);
       // Streams retain their current bank when later blocks extend it.
       for (const stream of this.streams.values()) {
@@ -3013,3 +3029,35 @@ function ignoredCommandLength(command) {
 const PARSER_STATE_KEYS = ['position', 'ended', 'dataBanks', 'bankBlocks', 'decompressionTables',
   'bankBlocksSeen', 'rf5c164BlocksSeen', 'pwmBlocks', 'pwmBlocksSeen', 'dataBlocks', 'dataBlockInfo',
   'streams', 'dataBankCursor', 'pendingYm2612DataBankWrite', 'pcmRamWrites'];
+
+// AudioWorkletGlobalScope may lack structuredClone. Preserve aliases between
+// stream views and their data banks when copying a playback checkpoint.
+export function cloneVgmState(state) {
+  if (typeof structuredClone === 'function') return structuredClone(state);
+  const seen = new Map();
+  function copy(value) {
+    if (value === null || typeof value !== 'object') return value;
+    if (seen.has(value)) return seen.get(value);
+    let result;
+    if (value instanceof ArrayBuffer) result = value.slice(0);
+    else if (ArrayBuffer.isView(value)) {
+      const length = value instanceof DataView ? value.byteLength : value.length;
+      result = new value.constructor(copy(value.buffer),value.byteOffset,length);
+    } else if (value instanceof Map) {
+      result = new Map();
+      seen.set(value,result);
+      for (const [key,item] of value) result.set(copy(key),copy(item));
+    } else if (value instanceof Set) {
+      result = new Set();
+      seen.set(value,result);
+      for (const item of value) result.add(copy(item));
+    } else {
+      result = Array.isArray(value) ? new Array(value.length) : {};
+      seen.set(value,result);
+      for (const key of Object.keys(value)) result[key] = copy(value[key]);
+    }
+    seen.set(value,result);
+    return result;
+  }
+  return copy(state);
+}

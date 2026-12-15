@@ -74,7 +74,7 @@ fn trim(entries: &mut Vec<Entry>) {
         count <= RECENT_LIMIT
     });
 }
-const MUSIC_EXTENSIONS: &[&str] = &["zip", "vgm", "vgz", "s98", "gym", "gbs", "nsf", "nsfe", "hes", "m3u", "2sf", "mini2sf", "2sflib", "gsf", "minigsf", "gsflib"];
+const MUSIC_EXTENSIONS: &[&str] = &["zip", "vgm", "vgz", "s98", "gym", "mdx", "pdx", "gbs", "nsf", "nsfe", "hes", "m3u", "2sf", "mini2sf", "2sflib", "gsf", "minigsf", "gsflib"];
 
 fn supported(path: &Path) -> bool {
     path.extension()
@@ -254,7 +254,7 @@ pub async fn library_choose(
             picker.blocking_pick_folder().map(|p| vec![p])
         } else {
             picker
-                .add_filter("Music and DS libraries", MUSIC_EXTENSIONS)
+                .add_filter("Music and sample libraries", MUSIC_EXTENSIONS)
                 .blocking_pick_files()
         };
         let Some(chosen) = chosen else {
@@ -390,6 +390,19 @@ mod tests {
         assert_eq!(entries.iter().filter(|e| !e.pinned).count(), 20);
         library.save(entries.clone()).unwrap();
         assert_eq!(Library::load(storage).unwrap().entries, entries);
+    }
+    #[test]
+    fn mdx_and_pdx_are_selectable_from_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("music");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("theme.MDX"), b"sequence").unwrap();
+        fs::write(root.join("drums.PdX"), b"samples").unwrap();
+        let mut library = Library::load(dir.path().join("recent.json")).unwrap();
+        let selected = library.select(vec![root], true).unwrap();
+        let mut names: Vec<_> = selected.tracks.iter().map(|track| track.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["drums.PdX", "theme.MDX"]);
     }
     #[test]
     fn ds_folder_preserves_library_and_song_paths() {

@@ -51,12 +51,19 @@ export function mountFm2612VoiceView(root, openInstrument) {
   const renderOverview = createChannelOverview(overview, routes);
   let dacFigure;
   function updateOverview() {
-    overviewLabel.hidden = chip !== 'ym2612' && chip !== 'ym3438';
-    overview.hidden = overviewLabel.hidden || !toggle.checked;
+    const supported = ['ym2612','ym3438','ym2608','ym2610','ym2203'].includes(chip);
+    if (overviewLabel.hidden === supported) overviewLabel.hidden = !supported;
+    if (dacFigure && chip !== 'ym2612') {
+      dacFigure.remove();
+      dacFigure = null;
+    }
+    const hidden = !supported || !toggle.checked;
+    if (overview.hidden !== hidden) overview.hidden = hidden;
     if (overview.hidden || !channels.length || root.closest('[hidden]')) return;
-    renderOverview('ym2612', {
+    renderOverview(chip === 'ym2203' ? 'ym2203' : 'ym2612', {
       csmEnabled: channels[2]?.csm,
-      dacEnabled: channels[5]?.dacEnabled,
+      physicalChannels: chip === 'ym2610' ? channels.filter(ch => !ch.unavailable).map(ch => ch.channel) : undefined,
+      dacEnabled: ['ym2612','ym3438'].includes(chip) && channels[5]?.dacEnabled,
       channels: channels.map((ch,i) => ({
         gate: ch.keyOn, writtenKeyMask: ch.keyMask, block: ch.block, fnum: ch.fnum,
         operatorPitches: i === 2 && (ch.specialMode || ch.csm) ? [0,1,2,3].map(op => operatorPitch(ch, op)) : null,

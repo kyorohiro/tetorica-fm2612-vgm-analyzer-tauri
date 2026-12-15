@@ -2,24 +2,31 @@ import {getOperatorEnvelopeGeometry} from './synth_envelope.js';
 
 // Each column describes a written chip setting or an observed output.
 const columns={
+  ym2151:['Voice','Gate','Pitch','Alg','FB','Pan'],
+  ym2203:['Voice','Gate','Block / F-num','Alg','FB'],
   ym2612:['Voice','Gate','Block / F-num','Alg','FB','Pan'],
   psg:['Voice','State','Period / clock','Frequency','Att.'],
   pcm:['Voice','State','Start','Loop','Step','Volume','Pan L / R'],
   cdda:['Output','Transport','Track','Mixer'],
   pwm:['Output','Peak','Mixer'],
 };
-const counts={ym2612:6,psg:4,pcm:8,cdda:1,pwm:2};
+const counts={ym2151:8,ym2203:3,ym2612:6,psg:4,pcm:8,cdda:1,pwm:2};
 const address=n=>'$'+n.toString(16).padStart(4,'0').toUpperCase();
 
 function channelRow(chip,index,snapshot){
   const voice=snapshot?.channels[index];
   const name=chip==='psg'?(index===3?'Noise':`Tone ${index+1}`):`CH${index+1}`;
   if(!voice)return [name];
-  if(chip==='ym2612'){
+  if(chip==='ym2151'){
+    const pan=(voice.pan.left?'L':'')+(voice.pan.right?'R':'') || 'Mute';
+    return [name,voice.active?'On':'Off',voice.frequency.toFixed(1)+' Hz',voice.algorithm,voice.feedback,pan];
+  }
+  if(chip==='ym2612'||chip==='ym2203'){
     const preset=voice.preset;
     const mode=index===5&&snapshot.dacEnabled?'DAC':index===2&&snapshot.csmEnabled?'CSM':voice.gate?'On':'Off';
-    return [name,mode,`${voice.block} / ${voice.fnum}`,preset.algorithm,preset.feedback,
-      (preset.pan.left?'L':'')+(preset.pan.right?'R':'')||'Mute'];
+    const row=[name,mode,`${voice.block} / ${voice.fnum}`,preset.algorithm,preset.feedback];
+    if(chip!=='ym2203')row.push((preset.pan.left?'L':'')+(preset.pan.right?'R':'')||'Mute');
+    return row;
   }
   if(chip==='psg')return [name,voice.active?'On':'Off',index===3?`${voice.preset.noiseType} · ${voice.preset.noiseRate}`:voice.period,
     Number.isFinite(voice.frequencyHz)?voice.frequencyHz.toFixed(1)+' Hz':'—',voice.attenuation];
@@ -36,7 +43,9 @@ function makeCanvas(cell,width,height,label){
   return canvas;
 }
 
-function fmDetail(container,index,routes){
+function fmDetail(container,index,routes,chip){
+  const opm = chip === 'ym2151';
+  const parameters = opm ? ['dt1','dt2','mul','tl','ks','ar','am','d1r','d2r','d1l','rr'] : chip === 'ym2203' ? operatorFields.filter(name => name !== 'am') : operatorFields;
   const routing = routes ? document.createElement('div') : null;
   if (routing) {
     routing.className = 'overview-routing';
@@ -47,7 +56,7 @@ function fmDetail(container,index,routes){
   const table=document.createElement('table');
   container.append(table);
   const head=table.createTHead().insertRow();
-  for(const name of ['op',...operatorFields]){
+  for(const name of ['op',...parameters]){
     const th=document.createElement('th');
     th.textContent=name.toUpperCase();head.append(th);
   }
@@ -55,7 +64,7 @@ function fmDetail(container,index,routes){
   const fields=colors.map((color,i)=>{
     const tr=body.insertRow(),op=tr.insertCell();
     op.textContent='OP'+(i+1);op.style.setProperty('--op-color',color);op.style.color='var(--op-ink, var(--op-color))';
-    return operatorFields.map(()=>tr.insertCell());
+    return parameters.map(()=>tr.insertCell());
   });
   let pitchColumns;
   function updatePitchColumns(pitches) {
@@ -84,10 +93,10 @@ function fmDetail(container,index,routes){
   return snapshot=>{
     const voice=snapshot?.channels[index];
     if (routing) {
-      const formula = routes[voice?.preset.algorithm] ?? '';
+      const formula = routes[opm ? voice?.algorithm : voice?.preset.algorithm] ?? '';
       if (routing.textContent !== formula) routing.textContent = formula;
     }
-    const mask = voice?.writtenKeyMask;
+    const mask = opm ? voice?.keyMask : voice?.writtenKeyMask;
     if (mask !== previousMask) {
       for (let i = 0; i < 4; i++) {
         const label = body.rows[i].cells[0];
@@ -104,12 +113,12 @@ function fmDetail(container,index,routes){
       previousMask = mask;
     }
     if (index === 2) updatePitchColumns(voice?.operatorPitches);
-    const ops=voice?.preset.operators;
+    const ops=opm ? voice?.operators : voice?.preset.operators;
     if(ops&&ops===previousOps)return;
     previousOps=ops;
     let redraw=false;
     fields.forEach((cells,i)=>cells.forEach((cell,j)=>{
-      const value=ops?.[i+1]?.[operatorFields[j]];
+      const value=ops?.[opm ? i : i+1]?.[parameters[j]];
       const text=value==null?'—':typeof value==='boolean'?(value?'On':'Off'):String(value);
       if(cell.textContent!==text){cell.textContent=text;redraw=true;}
     }));
@@ -117,7 +126,7 @@ function fmDetail(container,index,routes){
     ctx.clearRect(0,0,canvas.width,canvas.height);
     if(!ops)return;
     colors.forEach((color,i)=>{
-      const geometry=getOperatorEnvelopeGeometry({width:canvas.width,height:canvas.height,settings:ops[i+1]});
+      const geometry=getOperatorEnvelopeGeometry({width:canvas.width,height:canvas.height,settings:opm ? {...ops[i],sl:ops[i].d1l} : ops[i+1]});
       if(!geometry)return;
       ctx.beginPath();
       geometry.points.forEach(({x,y},j)=>j?ctx.lineTo(x,y):ctx.moveTo(x,y));
@@ -160,16 +169,20 @@ function pcmDetail(container,index){
   };
 }
 
-export function createChannelOverview(root, fmRoutes){
-  let currentChip,rows,details;
+export function createChannelOverview(root, fmRoutes, onSelect){
+  let currentChip,currentLayout,rows,details;
   return function render(chip,snapshot,outputRows){
-    if(currentChip!==chip){
+    const slots = snapshot?.physicalChannels;
+    const layout = slots?.join(',');
+    if(currentChip!==chip || currentLayout!==layout){
       details=[];
-      if(chip==='ym2612'||chip==='pcm'){
+      const fm = chip==='ym2151'||chip==='ym2612'||chip==='ym2203';
+      if(fm||chip==='pcm'){
         const grid=document.createElement('div');
         grid.className='overview-grid';
-        rows=Array.from({length:counts[chip]},(_,index)=>{
-          const card=document.createElement('section'),header=document.createElement('header'),body=document.createElement('div');
+        rows=Array.from({length:slots?.length ?? counts[chip]},(_,row)=>{
+          const index = slots?.[row] ?? row;
+          const card=document.createElement('section'),header=document.createElement(onSelect?'div':'header'),body=document.createElement('div');
           card.className='overview-card';body.className='overview-detail';
           card.setAttribute('aria-label',`CH${index+1}`);
           const cells=columns[chip].map((title,i)=>{
@@ -178,8 +191,16 @@ export function createChannelOverview(root, fmRoutes){
             group.append(value);header.append(group);
             return value;
           });
+          if (onSelect) {
+            header.className='overview-heading';
+            const button=document.createElement('button');
+            button.type='button';button.dataset.overviewChannel=String(index);
+            button.setAttribute('aria-label','Select CH'+(index+1));
+            cells[0].replaceWith(button);cells[0]=button;
+            button.onclick=()=>onSelect(index);
+          }
           card.append(header,body);grid.append(card);
-          details.push(chip==='ym2612'?fmDetail(body,index,fmRoutes):pcmDetail(body,index));
+          details.push(fm?fmDetail(body,index,fmRoutes,chip):pcmDetail(body,index));
           return cells;
         });
         root.replaceChildren(grid);
@@ -197,10 +218,11 @@ export function createChannelOverview(root, fmRoutes){
         root.replaceChildren(table);
       }
       currentChip=chip;
+      currentLayout=layout;
     }
     rows.forEach((cells,i)=>{
       details[i]?.(snapshot);
-      const values=outputRows?.[i]??channelRow(chip,i,snapshot);
+      const values=outputRows?.[i]??channelRow(chip,slots?.[i] ?? i,snapshot);
       cells.forEach((cell,col)=>{
         const value=String(values[col]??'—');
         if(cell.textContent!==value)cell.textContent=value;
